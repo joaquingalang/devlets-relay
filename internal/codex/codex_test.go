@@ -12,6 +12,7 @@ import (
 
 	"github.com/joaquingalang/devlets-relay/internal/contract"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/usage"
 )
 
 var fakeBin, helperBin string
@@ -64,7 +65,7 @@ func TestClampsUsedPercent(t *testing.T) {
 
 func TestReadRateLimitsFake(t *testing.T) {
 	useFake(t, "ok")
-	tool, err := ReadRateLimits(context.Background(), fakeBin)
+	tool, err := ReadRateLimits(context.Background(), fakeBin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestReadRateLimitsFake(t *testing.T) {
 func TestReadRateLimitsGolden(t *testing.T) {
 	useFake(t, "ok")
 	t.Setenv("FAKE_CODEX_RATELIMITS", golden(t, "codex-appserver-ratelimits-response.json"))
-	tool, err := ReadRateLimits(context.Background(), fakeBin)
+	tool, err := ReadRateLimits(context.Background(), fakeBin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +333,7 @@ func TestLiveAppServer(t *testing.T) {
 	if err != nil {
 		t.Skip("codex not installed")
 	}
-	tool, err := ReadRateLimits(context.Background(), path)
+	tool, err := ReadRateLimits(context.Background(), path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +372,7 @@ func TestShimChildIsKilled(t *testing.T) {
 	readTimeout = 500 * time.Millisecond
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	t.Setenv("FAKE_CODEX_CHILDPID", pidFile)
-	if _, err := ReadRateLimits(context.Background(), fakeBin); err == nil {
+	if _, err := ReadRateLimits(context.Background(), fakeBin, nil); err == nil {
 		t.Fatal("want an error")
 	}
 	b, err := os.ReadFile(pidFile)
@@ -604,5 +605,31 @@ func TestDuplicateNotifyKeys(t *testing.T) {
 	got, _ = os.ReadFile(p)
 	if string(got) != "model = 1\nnotify = [\"/bin/x\", \"turn-ended\"]\n[tui]\n" {
 		t.Fatalf("unhook: %q", got)
+	}
+}
+
+// A scheduled run lacks the user's PATH: the saved node directory must come
+// first on the server's PATH.
+func TestReadRateLimitsUsesGivenEnv(t *testing.T) {
+	useFake(t, "ok")
+	dump := filepath.Join(t.TempDir(), "env.txt")
+	t.Setenv("FAKE_CODEX_ENVDUMP", dump)
+	nodeDir := filepath.Join(t.TempDir(), "nodebin")
+	env := usage.ProbeEnv(os.Environ(), []string{"DEVLETS_NODE_DIR=" + nodeDir})
+	if _, err := ReadRateLimits(context.Background(), fakeBin, env); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ""
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(l, "="); ok && strings.EqualFold(k, "path") {
+			first = strings.Split(v, string(os.PathListSeparator))[0]
+		}
+	}
+	if first != nodeDir {
+		t.Fatalf("first PATH entry %q, want %q", first, nodeDir)
 	}
 }

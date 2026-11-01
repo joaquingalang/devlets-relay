@@ -294,7 +294,7 @@ func TestReadCodexObeysDueRule(t *testing.T) {
 	r.cfg.Codex.Hooked = true
 	st := r.state(t)
 	used := 30.0
-	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) {
 		return contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: used, ResetsAt: now.Add(time.Hour)}}}, nil
 	})
 	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{Codex: true}, push.Notify, now); err != nil {
@@ -375,7 +375,7 @@ func TestCorruptStateHealsWithCodexReading(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) {
 		return contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: 9, ResetsAt: now.Add(time.Hour)}}}, nil
 	})
 	if err := push.Run(context.Background(), r.cfg, &store.State{}, r.client, push.Probes{Codex: true}, push.Notify, now); err != nil {
@@ -397,7 +397,7 @@ func TestCorruptStateIsReplacedByTheAttemptOnly(t *testing.T) {
 	}
 	bad := filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "state.json")
 	_ = os.WriteFile(bad, []byte("{broken"), 0o600)
-	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) { return contract.Tool{}, errors.New("no codex") })
+	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) { return contract.Tool{}, errors.New("no codex") })
 	_ = push.Run(context.Background(), r.cfg, &store.State{}, r.client, push.Probes{Codex: true}, push.Notify, now)
 	st, err := store.LoadState()
 	if err != nil || len(st.Reading.Tools) != 0 || !st.CodexAttemptAt.Equal(now) {
@@ -477,7 +477,7 @@ func TestPushAfterProbeHonoursCallerCancel(t *testing.T) {
 	r.cfg.CodexPath = "/codex"
 	_ = store.SaveConfig(r.cfg)
 	ctx, cancel := context.WithCancel(context.Background())
-	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) {
 		cancel() // the caller gives up while the probe runs
 		return contract.Tool{Windows: []contract.Window{{ID: "primary", UsedPercent: 3, ResetsAt: now.Add(time.Hour)}}, ReadAt: now}, nil
 	})
@@ -512,7 +512,7 @@ func TestSelectAfterRunNotifyRunsTheCodexProbe(t *testing.T) {
 		t.Fatalf("Select = %+v %v", p, why)
 	}
 	ran := 0
-	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) {
 		ran++
 		return contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: 4, ResetsAt: now.Add(time.Hour)}}}, nil
 	})

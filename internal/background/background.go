@@ -84,6 +84,9 @@ func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, cl
 				timerOK = false
 				if errors.Is(ferr, update.ErrNotPinned) {
 					fmt.Fprintln(out, msgNotPinned)
+					// not done: the question returns after the update
+					cfg.Background.Offered = false
+					_ = store.SaveConfig(cfg)
 				} else {
 					fmt.Fprintf(out, "Could not download the background helper: %v\n", ferr)
 				}
@@ -108,7 +111,7 @@ func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, cl
 		}
 	}
 
-	if cfg.Claude.Hooked {
+	if cfg.Claude.Hooked && cfg.ClaudePath != "" {
 		carried := claude.StopCreated{Hooks: cfg.Background.CreatedHooks, Stop: cfg.Background.CreatedStop}
 		created, err := hookStop(exe, carried)
 		if err != nil {

@@ -177,3 +177,35 @@ func TestClaudeVersionOK(t *testing.T) {
 		}
 	}
 }
+
+// A claude that dies before printing anything spent nothing: an error, so the
+// guard does not trip forever on a missing node or a signed-out login.
+func TestReadClaudeExitWithoutOutputIsError(t *testing.T) {
+	useFake(t, "usage-none.jsonl")
+	empty := filepath.Join(t.TempDir(), "empty.jsonl")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKECLAUDE_FIXTURE", empty)
+	t.Setenv("FAKECLAUDE_EXIT", "1")
+	res, err := ReadClaude(context.Background(), fakeBin, nil, 10*time.Second)
+	if err == nil || res.Spent || res.HasReading {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestReadClaudeExitAfterRealModelIsSpent(t *testing.T) {
+	useFake(t, "usage-spent.jsonl")
+	t.Setenv("FAKECLAUDE_EXIT", "1")
+	res, err := ReadClaude(context.Background(), fakeBin, nil, 10*time.Second)
+	if err != nil || !res.Spent {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestParseUsageModelAbsentWithoutTokensIsNotSpent(t *testing.T) {
+	out := []byte(`{"type":"assistant","message":{"usage":{"input_tokens":0}}}` + "\n" + `{"type":"result","num_turns":0,"total_cost_usd":0}` + "\n")
+	if res, _ := parseUsage(out); res.Spent {
+		t.Fatal("spent")
+	}
+}

@@ -123,9 +123,13 @@ func TestSetupNotPinnedLeavesTimerOffOnWindows(t *testing.T) {
 	f.fetchErr = update.ErrNotPinned
 	cfg := linked(t)
 	var out bytes.Buffer
+	cfg.Background.Offered = true
 	_ = Setup(context.Background(), &out, cfg, filepath.Join(t.TempDir(), "devlets.exe"), nil)
 	got, _ := store.LoadConfig()
 	if runtime.GOOS == "windows" {
+		if got.Background.Offered {
+			t.Error("Offered stayed set, so the question would never return")
+		}
 		if !strings.Contains(out.String(), "Run devlets update first, then devlets setup.") || f.installs != 0 || got.Background.Timer {
 			t.Errorf("out %q installs %d %+v", out.String(), f.installs, got.Background)
 		}
@@ -233,5 +237,18 @@ func TestSetupFailedSaveTakesTheTimerBack(t *testing.T) {
 	}
 	if f.removes != 1 || cfg.Background.Timer {
 		t.Errorf("removes %d, timer flag %v", f.removes, cfg.Background.Timer)
+	}
+}
+
+func TestSetupNoStopHookWithoutClaudePath(t *testing.T) {
+	f := use(t)
+	f.found = map[string]string{"codex": "/bin/codex", "node": "/bin/node"}
+	cfg := linked(t)
+	var out bytes.Buffer
+	if err := Setup(context.Background(), &out, cfg, "/x/devlets", nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.hooks != 0 {
+		t.Error("Stop hook installed without a claude path")
 	}
 }

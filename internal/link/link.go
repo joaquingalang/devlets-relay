@@ -26,6 +26,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/contract"
 	"github.com/joaquingalang/devlets-relay/internal/crypto"
 	"github.com/joaquingalang/devlets-relay/internal/mailbox"
+	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 )
 
@@ -74,7 +75,7 @@ var (
 	waitingHook func() // called when polling for the hello starts
 	executable  = os.Executable
 	readCodex   = func(ctx context.Context) (contract.Tool, error) {
-		return codex.ReadRateLimits(ctx, "codex")
+		return codex.ReadRateLimits(ctx, "codex", nil)
 	}
 )
 
@@ -370,6 +371,7 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 		if len(st.Reading.Tools) > 0 {
 			reading.Tools = st.Reading.Tools
 		}
+		reading.RelayVersion = push.RelayVersion // else the first status redraw sees a mismatch and pushes again
 		if plain, err := json.Marshal(reading); err == nil {
 			if env, err := crypto.Seal(key, boxID, crypto.Version, plain); err == nil {
 				if err := client.Put(ctx, boxID, writeToken, env); err != nil {
@@ -583,7 +585,9 @@ func Status(out io.Writer, now time.Time) error {
 func writeBackground(out io.Writer, cfg *store.Config, st *store.State, now time.Time) {
 	bg := cfg.Background
 	switch {
-	case bg.Timer || bg.StopHook:
+	case !bg.Timer && bg.StopHook:
+		fmt.Fprintf(out, "Background:  on (reply hook only)\n")
+	case bg.Timer:
 		if st.LastTickAt.IsZero() {
 			fmt.Fprintf(out, "Background:  on, no check yet\n")
 		} else {

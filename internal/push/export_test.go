@@ -17,7 +17,7 @@ func SetExecutable(t *testing.T, f func() (string, error)) {
 }
 
 // SetProbeCodex swaps the Codex probe for one test, so no real codex runs.
-func SetProbeCodex(t *testing.T, f func(ctx context.Context, path string) (contract.Tool, error)) {
+func SetProbeCodex(t *testing.T, f func(ctx context.Context, path string, env []string) (contract.Tool, error)) {
 	old := probeCodex
 	probeCodex = f
 	t.Cleanup(func() { probeCodex = old })

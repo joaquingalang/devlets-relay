@@ -171,7 +171,7 @@ func TestTimerSameCountsAndResets(t *testing.T) {
 func TestCodexFailureKeepsReading(t *testing.T) {
 	cfg := probeRig(t)
 	old := probeCodex
-	probeCodex = func(context.Context, string) (contract.Tool, error) { return contract.Tool{}, errors.New("no") }
+	probeCodex = func(context.Context, string, []string) (contract.Tool, error) { return contract.Tool{}, errors.New("no") }
 	t.Cleanup(func() { probeCodex = old })
 	prev := contract.Tool{ReadAt: ago(time.Hour), Windows: []contract.Window{{ID: "primary", UsedPercent: 5}}}
 	_ = store.SaveState(&store.State{Reading: contract.Reading{V: 1, Tools: map[string]contract.Tool{"codex": prev}}})
@@ -179,7 +179,7 @@ func TestCodexFailureKeepsReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := store.LoadState()
-	if st.Reading.Tools["codex"].Windows[0].UsedPercent != 5 || !st.CodexCheck.SeenAt.IsZero() || !st.CodexAttemptAt.Equal(t0) || st.CodexCheck.Probes != 1 {
+	if st.Reading.Tools["codex"].Windows[0].UsedPercent != 5 || !st.CodexCheck.SeenAt.IsZero() || !st.CodexAttemptAt.Equal(t0) || st.CodexCheck.Probes != 0 {
 		t.Fatalf("failure changed more than the attempt: %+v", st)
 	}
 }
@@ -202,7 +202,7 @@ func TestCodexEmptyPathFallsBackToName(t *testing.T) {
 	cfg.CodexPath = ""
 	var got string
 	old := probeCodex
-	probeCodex = func(_ context.Context, path string) (contract.Tool, error) {
+	probeCodex = func(_ context.Context, path string, _ []string) (contract.Tool, error) {
 		got = path
 		return contract.Tool{}, errors.New("no")
 	}
@@ -275,5 +275,48 @@ func TestMergeKeepsALaterAttempt(t *testing.T) {
 	st, _ = store.LoadState()
 	if !st.ClaudeAttemptAt.Equal(t0.Add(time.Hour)) {
 		t.Fatalf("merge lost the attempt: %v", st.ClaudeAttemptAt)
+	}
+}
+
+func TestProbeCountsOnlyProbesThatRan(t *testing.T) {
+	cfg := probeRig(t)
+	setClaude(t, func() (usage.ClaudeResult, error) { return usage.ClaudeResult{}, errors.New("version") })
+	_ = Probe(context.Background(), cfg, Probes{Claude: true}, Stop, t0)
+	if st, _ := store.LoadState(); st.ClaudeCheck.Probes != 0 {
+		t.Fatalf("an error counted as a probe: %+v", st.ClaudeCheck)
+	}
+	setClaude(t, func() (usage.ClaudeResult, error) { return usage.ClaudeResult{}, nil })
+	_ = Probe(context.Background(), cfg, Probes{Claude: true}, Stop, t0.Add(10*time.Minute))
+	if st, _ := store.LoadState(); st.ClaudeCheck.Probes != 1 {
+		t.Fatalf("a clean no-reading probe did not count: %+v", st.ClaudeCheck)
+	}
+}
+
+func TestTimerNoReadingBacksOff(t *testing.T) {
+	cfg := probeRig(t)
+	setClaude(t, func() (usage.ClaudeResult, error) { return usage.ClaudeResult{}, nil })
+	old := probeCodex
+	probeCodex = func(context.Context, string, []string) (contract.Tool, error) { return contract.Tool{}, errors.New("signed out") }
+	t.Cleanup(func() { probeCodex = old })
+	_ = Probe(context.Background(), cfg, Probes{Claude: true, Codex: true}, Timer, t0)
+	st, _ := store.LoadState()
+	if st.ClaudeCheck.Same != 1 || st.CodexCheck.Same != 1 || st.CodexCheck.Probes != 0 {
+		t.Fatalf("claude %+v codex %+v", st.ClaudeCheck, st.CodexCheck)
+	}
+	_ = Probe(context.Background(), cfg, Probes{Claude: true}, Stop, t0.Add(10*time.Minute))
+	if st, _ := store.LoadState(); st.ClaudeCheck.Same != 0 {
+		t.Fatalf("a hook must reset Same: %+v", st.ClaudeCheck)
+	}
+}
+
+func TestProbeDoesNotRecreateStateAfterUnlink(t *testing.T) {
+	cfg := probeRig(t)
+	setClaude(t, func() (usage.ClaudeResult, error) {
+		_ = store.Remove() // the user unlinks while the probe runs
+		return usage.ClaudeResult{Tool: claudeTool(40), HasReading: true}, nil
+	})
+	_ = Probe(context.Background(), cfg, Probes{Claude: true}, Timer, t0)
+	if _, err := os.Stat(filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "state.json")); err == nil {
+		t.Fatal("state.json was recreated after the unlink")
 	}
 }

@@ -157,3 +157,45 @@ func mustLoad(t *testing.T) *store.Config {
 	}
 	return cfg
 }
+
+func fakeUpdateCheck(t *testing.T, newer bool) {
+	t.Helper()
+	oldCheck, oldApply, oldVer := updateCheck, updateApply, version
+	version = "1.0.0"
+	updateCheck = func(context.Context) (string, bool, error) { return "1.1.0", newer, nil }
+	updateApply = func(context.Context) error { return nil }
+	t.Cleanup(func() { updateCheck, updateApply, version = oldCheck, oldApply, oldVer })
+}
+
+func TestUpdateWithNewerReleaseDoesNotOffer(t *testing.T) {
+	oldLink(t)
+	withTerminal(t)
+	fakeUpdateCheck(t, true)
+	var out, errb bytes.Buffer
+	runUpdate(strings.NewReader("y\n"), &out, &errb)
+	if strings.Contains(out.String(), "Turn this on?") {
+		t.Fatalf("offered before updating:\n%s", out.String())
+	}
+	if cfg := mustLoad(t); cfg.Background.Offered {
+		t.Fatal("Offered was set")
+	}
+}
+
+func TestUpdateUpToDateOffersAndClearsProbeOff(t *testing.T) {
+	oldLink(t)
+	withTerminal(t)
+	fakeUpdateCheck(t, false)
+	cfg := mustLoad(t)
+	cfg.ClaudeProbeOff = true
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	runUpdate(strings.NewReader("n\n"), &out, &errb)
+	if !strings.Contains(out.String(), "Turn this on?") {
+		t.Fatalf("not offered:\n%s", out.String())
+	}
+	if mustLoad(t).ClaudeProbeOff {
+		t.Fatal("the guard stayed on")
+	}
+}

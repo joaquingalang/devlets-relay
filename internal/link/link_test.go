@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -85,7 +86,16 @@ func setup(t *testing.T) *env {
 	}
 	// nothing real is found or run: no claude, codex or node on any search path
 	home := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
+	// only a stub claude (which cannot run) is findable, so setup installs the reply hook
+	binDir := t.TempDir()
+	stub := "claude"
+	if runtime.GOOS == "windows" {
+		stub += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, stub), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
@@ -213,6 +223,9 @@ func linkOnce(t *testing.T, e *env) *store.Config {
 
 func TestLinkFlow(t *testing.T) {
 	e := setup(t)
+	oldRV := push.RelayVersion
+	push.RelayVersion = "9.9.9"
+	t.Cleanup(func() { push.RelayVersion = oldRV })
 	e.phone("Pixel 8")
 	var out bytes.Buffer
 	if err := Run(context.Background(), strings.NewReader("y\ny\nn\n"), &out, e.opts(false)); err != nil {
@@ -237,6 +250,12 @@ func TestLinkFlow(t *testing.T) {
 	rd := decryptPut(t, puts[0])
 	if strings.Join(rd.Hooked, ",") != "claude,codex" {
 		t.Errorf("hooked = %v", rd.Hooked)
+	}
+	if rd.RelayVersion != "9.9.9" {
+		t.Errorf("the first reading is not stamped: %q", rd.RelayVersion)
+	}
+	if st, _ := store.LoadState(); st.LastPush.Reading.RelayVersion != "9.9.9" {
+		t.Errorf("LastPush.Reading is not stamped: %q", st.LastPush.Reading.RelayVersion)
 	}
 	if _, ok := rd.Tools["codex"]; !ok || rd.Computer == "" {
 		t.Errorf("reading lacks codex tool or computer: %+v", rd)
@@ -935,7 +954,8 @@ func TestStatusShowsBackground(t *testing.T) {
 		want string
 	}{
 		{"on with a check", store.Background{Timer: true}, now.Add(-3 * time.Minute), "Background:  on, last check 3 min ago"},
-		{"on by the hook only", store.Background{StopHook: true}, time.Time{}, "Background:  on, no check yet"},
+		{"on by the hook only", store.Background{StopHook: true}, now.Add(-time.Hour), "Background:  on (reply hook only)"},
+		{"timer, no check", store.Background{Timer: true}, time.Time{}, "Background:  on, no check yet"},
 		{"declined", store.Background{Declined: true, Offered: true}, time.Time{}, "Background:  off (declined; run devlets setup to turn it on)"},
 		{"off", store.Background{}, time.Time{}, "Background:  off (run devlets setup)"},
 	}

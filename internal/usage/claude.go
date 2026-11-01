@@ -190,7 +190,7 @@ func ReadClaude(ctx context.Context, claudePath string, saved []string, timeout 
 		return ClaudeResult{}, errors.New("could not start claude")
 	}
 	stop := proc.Contain(cmd)
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 	timedOut := tctx.Err() != nil
 	stop()
 	// The caller giving up is not the probe running long: report it as an
@@ -201,12 +201,19 @@ func ReadClaude(ctx context.Context, claudePath string, saved []string, timeout 
 	if timedOut {
 		return ClaudeResult{Spent: true}, nil
 	}
-	return parseUsage(out.Bytes()), nil
+	res, sawLine := parseUsage(out.Bytes())
+	// A claude that failed to start or died before printing anything (node
+	// missing, signed out, a broken shim) spent nothing: it is an error.
+	if waitErr != nil && !sawLine {
+		return ClaudeResult{}, errors.New("claude exited without output")
+	}
+	return res, nil
 }
 
-func parseUsage(out []byte) ClaudeResult {
+// parseUsage also reports whether an assistant or result line was seen.
+func parseUsage(out []byte) (ClaudeResult, bool) {
 	var res ClaudeResult
-	spent, sawResult := false, false
+	spent, sawResult, sawAssistant := false, false, false
 	var tool contract.Tool
 	for _, line := range bytes.Split(out, []byte("\n")) {
 		line = bytes.TrimSpace(line)
@@ -216,7 +223,8 @@ func parseUsage(out []byte) ClaudeResult {
 		msg := gjson.ParseBytes(line)
 		switch msg.Get("type").String() {
 		case "assistant":
-			if msg.Get("message.model").String() != "<synthetic>" {
+			sawAssistant = true
+			if m := msg.Get("message.model"); m.Exists() && m.String() != "<synthetic>" {
 				spent = true
 			}
 			for _, k := range []string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
@@ -258,13 +266,14 @@ func parseUsage(out []byte) ClaudeResult {
 			}
 		}
 	}
+	sawLine := sawAssistant || sawResult
 	if spent || !sawResult {
 		res.Spent = true
-		return res
+		return res, sawLine
 	}
 	if len(tool.Windows) > 0 {
 		tool.ReadAt = time.Now().UTC()
 		res.Tool, res.HasReading = tool, true
 	}
-	return res
+	return res, sawLine
 }

@@ -64,13 +64,15 @@ func mapRateLimits(result []byte) (contract.Tool, error) {
 
 // ReadRateLimits starts `codexPath app-server`, performs the handshake, asks
 // for the rate limits and stops the server. It gives up after 20 seconds. It
-// prints nothing; on any error the caller keeps its previous reading.
-func ReadRateLimits(ctx context.Context, codexPath string) (contract.Tool, error) {
+// prints nothing; on any error the caller keeps its previous reading. env is
+// the server's environment; nil inherits this process's.
+func ReadRateLimits(ctx context.Context, codexPath string, env []string) (contract.Tool, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, codexPath, "app-server")
 	cmd.Stderr = nil
+	cmd.Env = env
 	proc.Prepare(cmd)
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
 	cmd.WaitDelay = 500 * time.Millisecond // an npm shim leaves a grandchild holding the pipes
@@ -178,7 +180,7 @@ func ReadRateLimits(ctx context.Context, codexPath string) (contract.Tool, error
 // st.Reading.Tools["codex"]. On any error st is left untouched, so the
 // previous reading stays.
 func Refresh(ctx context.Context, codexPath string, st *store.State) error {
-	tool, err := ReadRateLimits(ctx, codexPath)
+	tool, err := ReadRateLimits(ctx, codexPath, nil)
 	if err != nil {
 		return err
 	}

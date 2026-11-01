@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +32,10 @@ func main() {
 	}
 	defer f.Close()
 	sleep := os.Getenv("FAKECLAUDE_SLEEP") == "1"
+	if c := os.Getenv("FAKECLAUDE_EXIT"); c != "" {
+		code, _ := strconv.Atoi(c)
+		defer func() { os.Exit(code) }()
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,9 @@ type msg struct {
 func send(v string) { fmt.Println(v) }
 
 func main() {
+	if f := os.Getenv("FAKE_CODEX_ENVDUMP"); f != "" {
+		_ = os.WriteFile(f, []byte(strings.Join(os.Environ(), "\n")), 0o600)
+	}
 	mode := os.Getenv("FAKE_CODEX_MODE")
 	if mode == "" {
 		mode = "ok"

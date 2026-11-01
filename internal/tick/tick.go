@@ -4,6 +4,7 @@
 package tick
 
 import (
+	"errors"
 	"context"
 	"time"
 
@@ -109,6 +110,9 @@ func checkVersion(ctx context.Context, now time.Time) {
 // saveState reloads state.json, applies mut and saves it. An unreadable file
 // is left alone rather than replaced.
 func saveState(mut func(*store.State)) {
+	if _, err := store.LoadConfig(); errors.Is(err, store.ErrNotLinked) {
+		return // unlinked meanwhile: do not recreate state.json
+	}
 	s, err := store.LoadState()
 	if err != nil {
 		return

@@ -111,8 +111,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "setup":
 		return withNotice(runSetup(args[1:], stdin, stdout, stderr), stdout)
 	case "update":
-		offerBackground(stdin, stdout, stderr)
-		return withNotice(runUpdate(stdout, stderr), stdout)
+		return withNotice(runUpdate(stdin, stdout, stderr), stdout)
 	case "status":
 		offerBackground(stdin, stdout, stderr)
 		link.Version = version
@@ -165,8 +164,16 @@ func statusNotice(out io.Writer) {
 	update.Notice(out, time.Now())
 }
 
-// runUpdate is `devlets update`.
-func runUpdate(stdout, stderr io.Writer) int {
+// updateCheck and updateApply are update.Check and update.Apply; tests replace them.
+var (
+	updateCheck = update.Check
+	updateApply = update.Apply
+)
+
+// runUpdate is `devlets update`. The one-time background offer comes only
+// when already up to date: after an update the new version offers it, and an
+// offer while a newer release is pinned would hit ErrNotPinned.
+func runUpdate(stdin io.Reader, stdout, stderr io.Writer) int {
 	update.Current = version
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -174,16 +181,18 @@ func runUpdate(stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "This is a development build. Install a release to update.")
 		return 0
 	}
-	latest, newer, err := update.Check(ctx)
+	latest, newer, err := updateCheck(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "devlets update: %v\n", err)
 		return 1
 	}
 	if !newer {
 		fmt.Fprintf(stdout, "devlets %s is up to date.\n", version)
+		clearProbeOff()
+		offerBackground(stdin, stdout, stderr)
 		return 0
 	}
-	if err := update.Apply(ctx); err != nil {
+	if err := updateApply(ctx); err != nil {
 		fmt.Fprintf(stderr, "devlets update: %v\n", err)
 		return 1
 	}
@@ -341,6 +350,8 @@ func runTick(stderr io.Writer) int {
 	if lf, lerr := push.OpenLog(); lerr == nil {
 		defer lf.Close()
 		stderr = lf
+	} else {
+		stderr = io.Discard // a scheduler would mail or log the real stderr
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "devlets tick: cannot read config")

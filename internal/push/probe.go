@@ -3,6 +3,8 @@ package push
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/joaquingalang/devlets-relay/internal/codex"
@@ -24,8 +26,8 @@ var (
 		}
 		return usage.ReadClaude(ctx, path, saved, timeout)
 	}
-	probeCodex = func(ctx context.Context, path string) (contract.Tool, error) {
-		return codex.ReadRateLimits(ctx, path)
+	probeCodex = func(ctx context.Context, path string, env []string) (contract.Tool, error) {
+		return codex.ReadRateLimits(ctx, path, env)
 	}
 )
 
@@ -87,12 +89,13 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 	}
 
 	var got *contract.Tool
-	spent := false
+	spent, ran, failed := false, false, false
 	if tool == "claude" {
 		res, err := probeClaude(ctx, cfg.ClaudePath, cfg.ProbeEnv, claudeTimeout)
 		if err != nil {
 			logf("claude probe failed")
 		} else {
+			ran = true
 			if res.HasReading {
 				t := res.Tool
 				got = &t
@@ -104,10 +107,16 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 		if path == "" {
 			path = "codex"
 		}
-		t, err := probeCodex(ctx, path)
+		var dirs []string
+		if d := filepath.Dir(path); d != "." {
+			dirs = append(dirs, d)
+		}
+		t, err := probeCodex(ctx, path, usage.ProbeEnv(os.Environ(), cfg.ProbeEnv, dirs...))
 		if err != nil {
 			logf("codex read failed")
+			failed = true
 		} else {
+			ran = true
 			got = &t
 		}
 	}
@@ -124,9 +133,15 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 		*curAttempt = now
 	}
 	check := cur.Check(tool)
-	check.Probes++
+	if ran {
+		check.Probes++
+	}
 	if why != Timer {
 		check.Same = 0 // any hook firing returns to 15-minute probing
+	} else if failed || (ran && got == nil && !spent) {
+		// a signed-out tool or a failing read has nothing to change: back off
+		// like an unchanged reading
+		check.Same++
 	}
 	if got != nil {
 		if cur.Reading.Tools == nil {
@@ -141,7 +156,9 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 			check.Same = 0
 		}
 	}
-	_ = store.SaveState(cur)
+	if _, cerr := store.LoadConfig(); !errors.Is(cerr, store.ErrNotLinked) {
+		_ = store.SaveState(cur) // an unlink that ran meanwhile must not get its state.json back
+	}
 
 	if spent {
 		cfg.ClaudeProbeOff = true
