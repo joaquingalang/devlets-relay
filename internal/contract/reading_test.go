@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"testing"
 )
 
@@ -45,5 +46,46 @@ func TestFixturesParse(t *testing.T) {
 				t.Fatalf("round trip differs\nwant %v\ngot  %v", want, got)
 			}
 		})
+	}
+}
+
+// TestSchemaIsValidJSON keeps the copied schema parseable and checks the
+// relayVersion pattern against the fixture, since no other Go test loads it.
+func TestSchemaIsValidJSON(t *testing.T) {
+	raw, err := os.ReadFile("../../contract/relay-reading.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties struct {
+			RelayVersion struct {
+				Pattern string `json:"pattern"`
+			} `json:"relayVersion"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("schema is not valid JSON: %v", err)
+	}
+	re, err := regexp.Compile(schema.Properties.RelayVersion.Pattern)
+	if err != nil {
+		t.Fatalf("relayVersion pattern: %v", err)
+	}
+	fix, err := os.ReadFile("../../contract/fixtures/relay-version.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r Reading
+	if err := json.Unmarshal(fix, &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{r.RelayVersion, "1.2.3-rc.1"} {
+		if !re.MatchString(v) {
+			t.Errorf("%q does not match %q", v, re)
+		}
+	}
+	for _, v := range []string{"v0.3.0", "0.3", "0.3.0.1"} {
+		if re.MatchString(v) {
+			t.Errorf("%q should not match", v)
+		}
 	}
 }

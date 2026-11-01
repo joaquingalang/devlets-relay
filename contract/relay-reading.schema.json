@@ -21,7 +21,7 @@
     },
     "relayVersion": {
       "type": "string",
-      "pattern": "^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$",
       "description": "The Relay CLI's version (semver, no leading v), stamped on each reading it sends. Optional: readings from CLIs before 0.3.0 have none. Readers must ignore unknown fields (Android and iOS parse leniently)."
     }
   },
