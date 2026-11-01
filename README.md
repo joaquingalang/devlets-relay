@@ -2,11 +2,11 @@
 
 Show your **Claude Code** and **Codex** usage limits on your Android home screen.
 
-`devlets` is a small command-line tool for your computer. After each reply from Claude Code or Codex, it reads how much of your 5-hour and weekly limits you have left, encrypts that reading, and sends it to the [Devlets](https://getdevlets.com) app on your phone. There, the Claude Meter, Codex Meter and Fuel Cells widgets draw it as rings that drain while you work and refill when your limits reset.
+`devlets` is a small command-line tool for your computer. After each reply from Claude Code or Codex, and every 15 minutes if you turn on background checks, it reads how much of your 5-hour and weekly limits you have left, encrypts that reading, and sends it to the [Devlets](https://getdevlets.com) app on your phone. There, the Claude Meter, Codex Meter and Fuel Cells widgets draw it as rings that drain while you work and refill when your limits reset.
 
 - **End-to-end encrypted.** The key is made on your computer and passed to your phone by QR code. The server in the middle only ever holds ciphertext.
-- **Never reads your logins.** It uses only the numbers Claude Code and Codex already give to their own hooks.
-- **No background service.** It runs only when Claude Code or Codex does, for a moment after each reply.
+- **Never reads your logins.** It uses the numbers Claude Code and Codex give to their own hooks, or asks those tools for them, and never opens a sign-in file.
+- **Background checks are optional.** Without them, it runs only when Claude Code or Codex does, for a moment after each reply. See [Background checks](#background-checks).
 - **Undo in one command.** `devlets unlink` puts your settings back exactly as they were.
 
 ## Install
@@ -32,7 +32,7 @@ Releases are built for Windows (x64, ARM64), macOS (one universal binary) and Li
 1. **Install** with the command above. It runs `devlets link` for you.
 2. **Say yes** to the tools you want to hook (Claude Code, Codex or both). Nothing on your computer changes until you do.
 3. **Scan the QR code** in Devlets on your phone: Fuel Cells → Link a computer → Scan code. Your phone's camera app works too. The phone shows a 6-digit code (like `123 456`); tap Link only if it matches the one in your terminal.
-4. **Keep working.** Codex shows up within a minute; Claude after your next Claude Code message. Run `devlets status` any time to see the last reading.
+4. **Keep working.** Codex shows up within a minute; Claude after your next Claude Code message (or within 15 minutes with [background checks](#background-checks)). Run `devlets status` any time to see the last reading.
 
 Don't share or stream the QR code or the link under it: they open your readings. The 6-digit code is only for comparing and isn't secret.
 
@@ -84,9 +84,9 @@ Codex ───────┘   (your computer)    api.getdevlets.com │   the
 
 ### What it never does
 
-- Open `~/.claude/.credentials.json`, `~/.codex/auth.json`, your keychain or any other credential.
-- Call Anthropic's or OpenAI's APIs.
-- Keep running in the background, or start with your computer.
+- Open a sign-in file, your keychain or any other credential.
+- Call Anthropic's or OpenAI's APIs itself.
+- Keep a program running in the background, or start with your computer. The optional [background checks](#background-checks) use your system's own timer, which starts a short check every 15 minutes.
 - Send anything the server can read.
 
 ## Commands
@@ -94,17 +94,29 @@ Codex ───────┘   (your computer)    api.getdevlets.com │   the
 | Command | What it does |
 |---|---|
 | `devlets link` | Links this computer to your phone. If it's already linked, it can show the code again or start over. Flags: `--no-claude` and `--no-codex` skip a tool; `--yes` answers yes to every question. |
-| `devlets status` | Shows this computer's name, which tools are hooked and when each was last read, and when the last reading was sent. |
+| `devlets setup` | Turns on [background checks](#background-checks). `--yes` answers yes to every question. |
+| `devlets status` | Shows this computer's name, which tools are hooked and when each was last read, when the last reading was sent, and whether background checks are on. |
 | `devlets push` | Reads your usage and sends it now. |
 | `devlets update` | Installs the newest release. |
-| `devlets unlink` | Restores your Claude Code and Codex settings, deletes the mailbox and removes the local key. |
+| `devlets unlink` | Restores your Claude Code and Codex settings, removes the background timer and the Stop hook, deletes the mailbox and removes the local key. |
 | `devlets --version` | Prints the version. |
 
-`devlets claude-statusline` and `devlets codex-notify` are run by Claude Code and Codex. You don't need to run them yourself.
+`devlets claude-statusline`, `devlets claude-stop` and `devlets codex-notify` are run by Claude Code and Codex, and `devlets tick` by the background timer. You don't need to run them yourself.
+
+### Background checks
+
+Without them, a reading is sent only when Claude Code's status line redraws or after a Codex turn. Background checks keep the phone fresh between those:
+
+- **A Stop hook** in Claude Code's settings starts a check after each Claude Code turn.
+- **A timer** (a scheduled task on Windows, a launch agent on macOS, a systemd user timer or a cron entry on Linux) runs `devlets tick` every 15 minutes. A check asks Claude Code and Codex for your usage limits using their own sign-ins; Devlets never reads those logins.
+
+Nothing new reaches the phone: the reading has the same fields as before. On macOS you may see a "Background item added" notice from the system; it is this timer.
+
+Run `devlets setup` to turn them on (it asks before changing anything), or answer yes when `devlets link` offers them. `devlets status` shows whether they are on and when the last check ran. `devlets unlink` removes both the timer and the Stop hook.
 
 ### Updates
 
-`devlets status` mentions a newer release at most once a week. `devlets update` installs a release only when it matches the version and SHA-256 hashes that getdevlets.com publishes for it, so a tampered GitHub release can't install itself. Right after a new release, it may say the version isn't confirmed yet; try again later.
+`devlets status` and the background checks tell you about a newer release; on most commands the notice is a line at the end of the output. Without background checks, `devlets status` asks at most once a week. `devlets update` installs a release only when it matches the version and SHA-256 hashes that getdevlets.com publishes for it, so a tampered GitHub release can't install itself. Right after a new release, it may say the version isn't confirmed yet; try again later.
 
 ## Codex and command shells (Windows)
 

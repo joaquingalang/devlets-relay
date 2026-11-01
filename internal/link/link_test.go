@@ -903,3 +903,73 @@ func TestLinkPrintsConfirmCode(t *testing.T) {
 		t.Errorf("share warning missing or below the confirm code:\n%s", s)
 	}
 }
+
+func statusText(t *testing.T, now time.Time) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := Status(&out, now); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestStatusShowsBackground(t *testing.T) {
+	e := setup(t)
+	cfg := linkOnce(t, e)
+	now := time.Now().UTC()
+	set := func(bg store.Background, tick time.Time) {
+		cfg.Background = bg
+		if err := store.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := store.LoadState()
+		st.LastTickAt = tick
+		if err := store.SaveState(st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name string
+		bg   store.Background
+		tick time.Time
+		want string
+	}{
+		{"on with a check", store.Background{Timer: true}, now.Add(-3 * time.Minute), "Background:  on, last check 3 min ago"},
+		{"on by the hook only", store.Background{StopHook: true}, time.Time{}, "Background:  on, no check yet"},
+		{"declined", store.Background{Declined: true, Offered: true}, time.Time{}, "Background:  off (declined; run devlets setup to turn it on)"},
+		{"off", store.Background{}, time.Time{}, "Background:  off (run devlets setup)"},
+	}
+	for _, c := range cases {
+		set(c.bg, c.tick)
+		if s := statusText(t, now); !strings.Contains(s, c.want+"\n") {
+			t.Errorf("%s: want %q in:\n%s", c.name, c.want, s)
+		}
+	}
+}
+
+func TestStatusShowsProbesAndProbeOff(t *testing.T) {
+	e := setup(t)
+	cfg := linkOnce(t, e)
+	st, _ := store.LoadState()
+	st.ClaudeCheck.Probes = 12
+	st.CodexCheck.Probes = 9
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	s := statusText(t, time.Now())
+	if !strings.Contains(s, "Probes:      Claude 12, Codex 9\n") {
+		t.Errorf("no probes line:\n%s", s)
+	}
+	if strings.Contains(s, "Claude probe") {
+		t.Errorf("probe-off line shown while on:\n%s", s)
+	}
+	cfg.ClaudeProbeOff = true
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	s = statusText(t, time.Now())
+	want := "Claude probe: off, because a check spent tokens. devlets update, or linking again, turns it back on.\n"
+	if !strings.Contains(s, want) {
+		t.Errorf("want %q in:\n%s", want, s)
+	}
+}

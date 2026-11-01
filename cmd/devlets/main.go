@@ -37,7 +37,7 @@ Commands:
   claude-statusline   (used by Claude Code)
   claude-stop         (used by Claude Code)
   codex-notify        (used by Codex)
-  tick               (used by the background check)
+  tick                (used by the background check)
 
 Flags:
   --version     Print the version
@@ -73,10 +73,12 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "--version", "-version", "version":
 		offerBackground(stdin, stdout, stderr)
 		fmt.Fprintln(stdout, version)
+		cachedNotice(stderr) // stderr: scripts parse stdout, v=$(devlets --version)
 		return 0
 	case "-h", "--help", "help":
 		offerBackground(stdin, stdout, stderr)
 		fmt.Fprint(stdout, usage)
+		cachedNotice(stdout)
 		return 0
 	case "claude-statusline":
 		// Never fails: the status line must keep working whatever happens here.
@@ -105,17 +107,17 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "tick":
 		return runTick(stderr)
 	case "link":
-		return runLink(args[1:], stdin, stdout, stderr)
+		return withNotice(runLink(args[1:], stdin, stdout, stderr), stdout)
 	case "setup":
-		return runSetup(args[1:], stdin, stdout, stderr)
+		return withNotice(runSetup(args[1:], stdin, stdout, stderr), stdout)
 	case "update":
 		offerBackground(stdin, stdout, stderr)
-		return runUpdate(stdout, stderr)
+		return withNotice(runUpdate(stdout, stderr), stdout)
 	case "status":
 		offerBackground(stdin, stdout, stderr)
 		link.Version = version
 		update.Current = version
-		link.AfterStatus = func(out io.Writer) { update.Notice(out, time.Now()) }
+		link.AfterStatus = statusNotice
 		if err := link.Status(stdout, time.Now()); err != nil {
 			fmt.Fprintf(stderr, "devlets status: %v\n", err)
 			return 1
@@ -134,6 +136,33 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "devlets: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+// cachedNotice prints the "newer version" line from the cache a background
+// check left. Only commands a person runs call it; hook commands never do.
+func cachedNotice(w io.Writer) {
+	update.Current = version
+	if st, err := store.LoadState(); err == nil {
+		update.CachedNotice(w, st)
+	}
+}
+
+// withNotice ends a successful command's output with the cached notice.
+func withNotice(code int, w io.Writer) int {
+	if code == 0 {
+		cachedNotice(w)
+	}
+	return code
+}
+
+// statusNotice is status's update line: the cached one, or, when no
+// background check has ever cached a version, today's weekly network check.
+func statusNotice(out io.Writer) {
+	if st, err := store.LoadState(); err == nil && !st.LatestCheckedAt.IsZero() {
+		update.CachedNotice(out, st)
+		return
+	}
+	update.Notice(out, time.Now())
 }
 
 // runUpdate is `devlets update`.

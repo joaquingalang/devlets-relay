@@ -451,3 +451,30 @@ func TestApplyAddsMissingCompanion(t *testing.T) {
 		t.Errorf("devletsw.exe = %q", got)
 	}
 }
+
+func TestCachedNotice(t *testing.T) {
+	old := Current
+	t.Cleanup(func() { Current = old })
+	Current = "0.3.0"
+	cases := []struct {
+		latest string
+		want   bool
+	}{{"0.3.1", true}, {"0.3.0", false}, {"0.2.9", false}, {"", false}}
+	for _, c := range cases {
+		var out bytes.Buffer
+		CachedNotice(&out, &store.State{LatestVersion: c.latest})
+		got := out.String()
+		if c.want && got != "devlets 0.3.1 is available (you have 0.3.0). Run devlets update.\n" {
+			t.Errorf("latest %q: got %q", c.latest, got)
+		}
+		if !c.want && got != "" {
+			t.Errorf("latest %q: got %q", c.latest, got)
+		}
+	}
+	Current = "dev"
+	var out bytes.Buffer
+	CachedNotice(&out, &store.State{LatestVersion: "9.9.9"})
+	if out.Len() != 0 {
+		t.Errorf("dev build printed %q", out.String())
+	}
+}

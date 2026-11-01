@@ -19,6 +19,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/mailbox/mailboxtest"
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/update"
 )
 
 func TestVersion(t *testing.T) {
@@ -284,4 +285,60 @@ func TestTick404Unlinks(t *testing.T) {
 func TestMain(m *testing.M) {
 	promptInput = func(io.Reader) (io.Reader, func()) { return nil, func() {} }
 	os.Exit(m.Run())
+}
+
+func newerCached(t *testing.T) {
+	t.Helper()
+	old := update.Current
+	update.Current = "0.3.0"
+	t.Cleanup(func() { update.Current = old })
+}
+
+func TestVersionNoticeGoesToStderr(t *testing.T) {
+	oldLink(t)
+	old := version
+	version = "0.3.0"
+	t.Cleanup(func() { version = old })
+	newerCached(t)
+	st, _ := store.LoadState()
+	st.LatestVersion, st.LatestCheckedAt = "0.3.1", time.Now()
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := runWith([]string{"--version"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if out.String() != "0.3.0\n" {
+		t.Errorf("stdout must be only the version: %q", out.String())
+	}
+	if !strings.Contains(errb.String(), "devlets 0.3.1 is available (you have 0.3.0). Run devlets update.") {
+		t.Errorf("stderr: %q", errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	runWith([]string{"help"}, strings.NewReader(""), &out, &errb)
+	if !strings.HasSuffix(out.String(), "Run devlets update.\n") || errb.Len() != 0 {
+		t.Errorf("help should end with the notice on stdout: %q / %q", out.String(), errb.String())
+	}
+}
+
+func TestHookCommandsPrintNoNotice(t *testing.T) {
+	oldLink(t)
+	newerCached(t)
+	st, _ := store.LoadState()
+	st.LatestVersion, st.LatestCheckedAt = "9.9.9", time.Now()
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	old := startDetached
+	t.Cleanup(func() { startDetached = old })
+	startDetached = func(...string) error { return nil }
+	for _, args := range [][]string{{"tick"}, {"claude-stop"}, {"push"}, {"codex-notify", `{"type":"x"}`}, {"claude-statusline"}} {
+		var out, errb bytes.Buffer
+		runWith(args, strings.NewReader("{}"), &out, &errb)
+		if strings.Contains(out.String()+errb.String(), "available") {
+			t.Errorf("%v printed a notice: %q %q", args, out.String(), errb.String())
+		}
+	}
 }

@@ -572,10 +572,32 @@ func Status(out io.Writer, now time.Time) error {
 	} else {
 		fmt.Fprintf(out, "Last push:   %s (%s)\n", age(now, st.LastPush.At), st.LastPush.At.Local().Format("2006-01-02 15:04"))
 	}
+	writeBackground(out, cfg, st, now)
 	if AfterStatus != nil {
 		AfterStatus(out)
 	}
 	return nil
+}
+
+// writeBackground prints the Background, Probes and probe-off lines.
+func writeBackground(out io.Writer, cfg *store.Config, st *store.State, now time.Time) {
+	bg := cfg.Background
+	switch {
+	case bg.Timer || bg.StopHook:
+		if st.LastTickAt.IsZero() {
+			fmt.Fprintf(out, "Background:  on, no check yet\n")
+		} else {
+			fmt.Fprintf(out, "Background:  on, last check %s\n", age(now, st.LastTickAt))
+		}
+	case bg.Declined:
+		fmt.Fprintf(out, "Background:  off (declined; run devlets setup to turn it on)\n")
+	default:
+		fmt.Fprintf(out, "Background:  off (run devlets setup)\n")
+	}
+	fmt.Fprintf(out, "Probes:      Claude %d, Codex %d\n", st.ClaudeCheck.Probes, st.CodexCheck.Probes)
+	if cfg.ClaudeProbeOff {
+		fmt.Fprintln(out, "Claude probe: off, because a check spent tokens. devlets update, or linking again, turns it back on.")
+	}
 }
 
 // age says how long ago t was, in whole units.

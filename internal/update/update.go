@@ -484,6 +484,16 @@ func Notice(out io.Writer, now time.Time) {
 	}
 }
 
+// CachedNotice prints "devlets X is available" when the version a background
+// check cached in st is newer than the running one. It reads only st: no
+// network, no file.
+func CachedNotice(out io.Writer, st *store.State) {
+	if st == nil || st.LatestVersion == "" || !Newer(Current, st.LatestVersion) {
+		return
+	}
+	fmt.Fprintf(out, "devlets %s is available (you have %s). Run devlets update.\n", strings.TrimPrefix(st.LatestVersion, "v"), Current)
+}
+
 // LatestPinned returns the version getdevlets.com pins as the latest release,
 // read from ManifestURL with the same client and host check Apply uses.
 func LatestPinned(ctx context.Context) (string, error) {
