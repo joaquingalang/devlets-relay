@@ -187,13 +187,42 @@ func TestClaudeStopCommandIsQuiet(t *testing.T) {
 }
 
 func TestTickNotLinkedIsSilent(t *testing.T) {
-	t.Setenv("DEVLETS_CONFIG_DIR", filepath.Join(t.TempDir(), "d"))
+	dir := filepath.Join(t.TempDir(), "d")
+	t.Setenv("DEVLETS_CONFIG_DIR", dir)
 	var out, errb bytes.Buffer
 	if code := run([]string{"tick"}, &out, &errb); code != 0 {
 		t.Fatalf("code %d: %s", code, errb.String())
 	}
 	if out.Len() != 0 || errb.Len() != 0 {
 		t.Fatalf("output %q %q", out.String(), errb.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("an unlinked tick created %s (%v)", dir, err)
+	}
+}
+
+// The OS timer may mail or drop a tick's stderr (cron mails it), so tick
+// writes its diagnostics to push.log and leaves stdout and stderr empty.
+func TestTickLogsToPushLog(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	t.Setenv("DEVLETS_CONFIG_DIR", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	srv := mailboxtest.New()
+	defer srv.Close()
+	key, _ := crypto.NewKey()
+	cfg := &store.Config{APIBase: srv.URL, BoxID: "b", WriteToken: "w", Key: crypto.B64(key), Computer: "PC"}
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	run([]string{"tick"}, &out, &errb)
+	if out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("output %q %q", out.String(), errb.String())
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "push.log"))
+	if err != nil || !strings.Contains(string(log), "nothing to send yet") {
+		t.Fatalf("push.log %q %v", log, err)
 	}
 }
 

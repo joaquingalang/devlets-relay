@@ -58,26 +58,33 @@ func Run(ctx context.Context, cfg *store.Config, client *mailbox.Client, why pus
 
 // reresolve finds again a hooked tool whose saved binary has moved.
 func reresolve(cfg *store.Config) {
-	changed := false
-	fix := func(hooked bool, path *string, name string) {
+	fix := func(hooked bool, path *string, name string) bool {
 		if !hooked || *path == "" || usage.Usable(*path) {
-			return
+			return false
 		}
 		if np, ok := find(name); ok && np != *path {
-			*path, changed = np, true
+			*path = np
+			return true
 		}
+		return false
 	}
-	fix(cfg.Claude.Hooked, &cfg.ClaudePath, "claude")
-	fix(cfg.Codex.Hooked, &cfg.CodexPath, "codex")
-	if !changed {
+	claudeMoved := fix(cfg.Claude.Hooked, &cfg.ClaudePath, "claude")
+	codexMoved := fix(cfg.Codex.Hooked, &cfg.CodexPath, "codex")
+	if !claudeMoved && !codexMoved {
 		return
 	}
-	// Reload so a concurrent write to another field is not lost.
+	// Reload so a concurrent write to another field is not lost, and copy only
+	// the path that moved.
 	cur, err := store.LoadConfig()
 	if err != nil {
 		return
 	}
-	cur.ClaudePath, cur.CodexPath = cfg.ClaudePath, cfg.CodexPath
+	if claudeMoved {
+		cur.ClaudePath = cfg.ClaudePath
+	}
+	if codexMoved {
+		cur.CodexPath = cfg.CodexPath
+	}
 	_ = store.SaveConfig(cur)
 }
 

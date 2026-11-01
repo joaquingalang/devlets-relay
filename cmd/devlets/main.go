@@ -218,11 +218,16 @@ func wirePush(w io.Writer) {
 }
 
 // runTick is `devlets tick`, run by the OS timer every 15 minutes. It prints
-// nothing to stdout, never prompts, and logs to push.log through stderr.
+// nothing and never prompts: the timer may mail or drop its output (cron mails
+// it), so diagnostics go to push.log, like the detached push's.
 func runTick(stderr io.Writer) int {
 	cfg, err := store.LoadConfig()
 	if errors.Is(err, store.ErrNotLinked) {
-		return 0
+		return 0 // and creates nothing: an unlinked computer keeps no Devlets folder
+	}
+	if lf, lerr := push.OpenLog(); lerr == nil {
+		defer lf.Close()
+		stderr = lf
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "devlets tick: cannot read config")

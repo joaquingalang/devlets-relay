@@ -23,9 +23,9 @@ func unitDir() (string, error) {
 }
 
 func execStart(exe string) string {
-	q := strings.ReplaceAll(exe, "%", "%%")
+	q := strings.ReplaceAll(strings.ReplaceAll(exe, "%", "%%"), "$", "$$") // systemd expands both
 	if strings.ContainsAny(q, " \t\"\\") {
-		q = `"` + strings.NewReplacer(`\`, `\`, `"`, `\"`).Replace(q) + `"`
+		q = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(q) + `"`
 	}
 	return q + " tick"
 }

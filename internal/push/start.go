@@ -32,9 +32,7 @@ func StartDetached(args ...string) error {
 		return err
 	}
 	_ = os.WriteFile(filepath.Join(dir, startedName), nil, 0o600)
-	logPath := filepath.Join(dir, logName)
-	trimLog(logPath)
-	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	lf, err := OpenLog()
 	if err != nil {
 		return err
 	}
@@ -46,6 +44,21 @@ func StartDetached(args ...string) error {
 		return err
 	}
 	return cmd.Process.Release()
+}
+
+// OpenLog opens push.log for appending, trimmed to its last 100 lines. The
+// detached push and the timer's tick both write their diagnostics there.
+func OpenLog() (*os.File, error) {
+	dir, err := store.Dir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	logPath := filepath.Join(dir, logName)
+	trimLog(logPath)
+	return os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }
 
 // trimLog keeps the last 100 lines of the log.
