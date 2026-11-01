@@ -171,7 +171,9 @@ func TestTimerSameCountsAndResets(t *testing.T) {
 func TestCodexFailureKeepsReading(t *testing.T) {
 	cfg := probeRig(t)
 	old := probeCodex
-	probeCodex = func(context.Context, string, []string) (contract.Tool, error) { return contract.Tool{}, errors.New("no") }
+	probeCodex = func(context.Context, string, []string) (contract.Tool, error) {
+		return contract.Tool{}, errors.New("no")
+	}
 	t.Cleanup(func() { probeCodex = old })
 	prev := contract.Tool{ReadAt: ago(time.Hour), Windows: []contract.Window{{ID: "primary", UsedPercent: 5}}}
 	_ = store.SaveState(&store.State{Reading: contract.Reading{V: 1, Tools: map[string]contract.Tool{"codex": prev}}})
@@ -296,7 +298,9 @@ func TestTimerNoReadingBacksOff(t *testing.T) {
 	cfg := probeRig(t)
 	setClaude(t, func() (usage.ClaudeResult, error) { return usage.ClaudeResult{}, nil })
 	old := probeCodex
-	probeCodex = func(context.Context, string, []string) (contract.Tool, error) { return contract.Tool{}, errors.New("signed out") }
+	probeCodex = func(context.Context, string, []string) (contract.Tool, error) {
+		return contract.Tool{}, errors.New("signed out")
+	}
 	t.Cleanup(func() { probeCodex = old })
 	_ = Probe(context.Background(), cfg, Probes{Claude: true, Codex: true}, Timer, t0)
 	st, _ := store.LoadState()

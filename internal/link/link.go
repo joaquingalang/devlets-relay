@@ -645,9 +645,11 @@ func askBackground(r *bufio.Reader, out io.Writer, opts Options) bool {
 }
 
 // NeedsOffer says whether an existing link should be offered the background
-// checks: it has neither, and the user has not said no.
+// checks: the timer is off and the question was never answered. A yes that
+// could only add the reply hook (the Windows companion wasn't pinned) leaves
+// Offered false, so it is asked again after `devlets update`.
 func NeedsOffer(cfg *store.Config) bool {
-	return cfg != nil && !cfg.Background.Timer && !cfg.Background.StopHook && !cfg.Background.Declined && !cfg.Background.Offered
+	return cfg != nil && !cfg.Background.Timer && !cfg.Background.Declined && !cfg.Background.Offered
 }
 
 // OfferBackground is the one-time "turn this on?" for a link made before the

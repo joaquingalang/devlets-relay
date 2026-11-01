@@ -4,8 +4,8 @@
 package tick
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/joaquingalang/devlets-relay/internal/mailbox"

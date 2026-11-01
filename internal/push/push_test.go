@@ -397,7 +397,9 @@ func TestCorruptStateIsReplacedByTheAttemptOnly(t *testing.T) {
 	}
 	bad := filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "state.json")
 	_ = os.WriteFile(bad, []byte("{broken"), 0o600)
-	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) { return contract.Tool{}, errors.New("no codex") })
+	push.SetProbeCodex(t, func(context.Context, string, []string) (contract.Tool, error) {
+		return contract.Tool{}, errors.New("no codex")
+	})
 	_ = push.Run(context.Background(), r.cfg, &store.State{}, r.client, push.Probes{Codex: true}, push.Notify, now)
 	st, err := store.LoadState()
 	if err != nil || len(st.Reading.Tools) != 0 || !st.CodexAttemptAt.Equal(now) {

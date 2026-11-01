@@ -253,6 +253,19 @@ func TestOfferYesThatTurnsNothingOnIsStillOnlyAskedOnce(t *testing.T) {
 	}
 }
 
+// A yes that could only add the reply hook (the companion wasn't pinned yet)
+// leaves Offered false, so the question comes back after `devlets update`.
+func TestOfferReturnsWhenOnlyTheStopHookIsOn(t *testing.T) {
+	cfg := &store.Config{Background: store.Background{StopHook: true}}
+	if !NeedsOffer(cfg) {
+		t.Error("timer off and never answered: should offer again")
+	}
+	cfg.Background.Offered = true
+	if NeedsOffer(cfg) {
+		t.Error("answered: should not offer")
+	}
+}
+
 func TestSetupNoIsRemembered(t *testing.T) {
 	e := setup(t)
 	linkWith(t, e, "y\ny\nn\n")
