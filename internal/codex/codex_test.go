@@ -542,3 +542,67 @@ func TestNotifyResetsSame(t *testing.T) {
 		t.Fatalf("Same = %d", got.CodexCheck.Same)
 	}
 }
+
+// openai/codex#28404: the ChatGPT desktop app wraps the user's notify.
+const wrappedNotify = `notify = ["C:\\Users\\u\\AppData\\Local\\OpenAI\\Codex\\bin\\codex-helper.exe", "turn-ended", "--previous-notify", "[\"C:\\\\Users\\\\u\\\\AppData\\\\Local\\\\Programs\\\\devlets\\\\devlets.exe\",\"codex-notify\"]"]` + "\n"
+
+func TestUnhookUnwrapsChatGPTApp(t *testing.T) {
+	pre := "model = \"gpt-5\"\nnotify = [\"old\"]\n[tui]\nx = 1\n"
+	p := codexHome(t, &pre)
+	wrapped := "model = \"gpt-5\"\n" + wrappedNotify + "[tui]\nx = 1\n"
+	if err := os.WriteFile(p, []byte(wrapped), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unhook("notify = [\"old\"]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(p); string(got) != pre {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestUnhookWrappedNoPrevious(t *testing.T) {
+	wrapped := "model = \"gpt-5\"\n" + wrappedNotify + "[tui]\nx = 1\n"
+	p := codexHome(t, &wrapped)
+	if err := Unhook(""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(p); string(got) != "model = \"gpt-5\"\n[tui]\nx = 1\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHookOverWrappedDoesNotDuplicate(t *testing.T) {
+	wrapped := "model = \"gpt-5\"\n" + wrappedNotify + "[tui]\nx = 1\n"
+	p := codexHome(t, &wrapped)
+	prev, err := Hook(`C:\bin\devlets.exe`)
+	if err != nil || prev != "" {
+		t.Fatalf("%q %v", prev, err)
+	}
+	got, _ := os.ReadFile(p)
+	if strings.Count(string(got), "notify") != 2 || strings.Contains(string(got), "turn-ended") || strings.Count(string(got), "codex-notify") != 1 {
+		t.Fatalf("got %q", got)
+	}
+	if strings.Count(string(got), "notify =") != 1 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestDuplicateNotifyKeys(t *testing.T) {
+	both := "model = 1\nnotify = [\"/old/devlets\", \"codex-notify\"]\nnotify = [\"/bin/x\", \"turn-ended\"]\n[tui]\n"
+	p := codexHome(t, &both)
+	if _, err := Hook(`C:\bin\devlets.exe`); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(p)
+	if strings.Count(string(got), "notify =") != 2 || strings.Contains(string(got), "/old/") || !strings.Contains(string(got), "/bin/x") {
+		t.Fatalf("hook: %q", got)
+	}
+	if err := Unhook(""); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(p)
+	if string(got) != "model = 1\nnotify = [\"/bin/x\", \"turn-ended\"]\n[tui]\n" {
+		t.Fatalf("unhook: %q", got)
+	}
+}

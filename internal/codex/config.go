@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -92,33 +93,38 @@ func (s *scanState) feed(line string) {
 // notifyKey matches the top-level key bare or quoted: notify, "notify", 'notify'.
 var notifyKey = regexp.MustCompile(`^(notify|"notify"|'notify')[ \t]*=`)
 
-// locate finds the top-level notify statement. It returns the line range
-// [start,end) of the whole span, or start == -1 when absent, plus the index of
-// the first table header (len(lines) when there is none).
-func locate(lines []string) (start, end, header int) {
-	start, end, header = -1, -1, len(lines)
+// locateAll finds every top-level notify statement before the first table
+// header, in order, as line ranges [start,end). A file with a duplicate key
+// (openai/codex#56949) has more than one. header is the index of the first
+// table header (len(lines) when there is none).
+func locateAll(lines []string) [][2]int {
+	spans, _ := scanNotify(lines)
+	return spans
+}
+
+func scanNotify(lines []string) (spans [][2]int, header int) {
+	header = len(lines)
 	var st scanState
 	for i := 0; i < len(lines); i++ {
 		if !st.open() {
 			t := strings.TrimLeft(lines[i], " \t")
 			if strings.HasPrefix(t, "[") {
-				return start, end, i
+				return spans, i
 			}
-			if start < 0 && notifyKey.MatchString(t) {
-				start = i
+			if notifyKey.MatchString(t) {
 				st.feed(lines[i])
 				j := i + 1
 				for ; st.open() && j < len(lines); j++ {
 					st.feed(lines[j])
 				}
-				end = j
+				spans = append(spans, [2]int{i, j})
 				i = j - 1
 				continue
 			}
 		}
 		st.feed(lines[i])
 	}
-	return start, end, header
+	return spans, header
 }
 
 func splitLines(text string) []string {
@@ -183,7 +189,7 @@ func Hook(devletsPath string) (previous string, err error) {
 		return "", err
 	}
 	lines := cleanLines(splitLines(text))
-	start, end, header := locate(lines)
+	spans, header := scanNotify(lines)
 	ours := "notify = [" + tomlQuote(abs) + `, "codex-notify"]`
 
 	eol := "\n"
@@ -191,7 +197,16 @@ func Hook(devletsPath string) (previous string, err error) {
 		eol = "\r\n"
 	}
 	var out string
-	if start >= 0 {
+	if len(spans) > 0 {
+		// Replace the first span that is ours; with none, the first span.
+		target := 0
+		for i, sp := range spans {
+			if isOurs(strings.Join(lines[sp[0]:sp[1]], "")) {
+				target = i
+				break
+			}
+		}
+		start, end := spans[target][0], spans[target][1]
 		span := strings.Join(lines[start:end], "")
 		if !isOurs(span) {
 			previous = span
@@ -222,33 +237,49 @@ func Unhook(previous string) error {
 		return err
 	}
 	lines := cleanLines(splitLines(text))
-	start, end, _ := locate(lines)
-	if start < 0 {
-		return nil
-	}
-	span := strings.Join(lines[start:end], "")
-	if !isOurs(span) {
-		return nil
-	}
-	var out string
-	if previous != "" {
-		out = strings.Join(lines[:start], "") + previous + strings.Join(lines[end:], "")
-	} else {
-		before := lines[:start]
-		if end == len(lines) && lineEnding(span) == "" && len(before) > 0 {
-			// ours was appended after a newline we added; take that back too
-			last := before[len(before)-1]
-			before = append(append([]string(nil), before[:len(before)-1]...), strings.TrimSuffix(strings.TrimSuffix(last, "\n"), "\r"))
+	var ourSpans [][2]int
+	for _, sp := range locateAll(lines) {
+		if isOurs(strings.Join(lines[sp[0]:sp[1]], "")) {
+			ourSpans = append(ourSpans, sp)
 		}
-		out = strings.Join(before, "") + strings.Join(lines[end:], "")
 	}
-	return writeConfig(path, out)
+	if len(ourSpans) == 0 {
+		return nil
+	}
+	var out strings.Builder
+	pos := 0
+	for i, sp := range ourSpans {
+		out.WriteString(strings.Join(lines[pos:sp[0]], ""))
+		if i == 0 {
+			out.WriteString(previous)
+		}
+		pos = sp[1]
+	}
+	out.WriteString(strings.Join(lines[pos:], ""))
+	res := out.String()
+	last := ourSpans[len(ourSpans)-1]
+	if previous == "" && last[1] == len(lines) && lineEnding(strings.Join(lines[last[0]:last[1]], "")) == "" && res != "" {
+		// ours was appended after a newline we added; take that back too
+		res = strings.TrimSuffix(strings.TrimSuffix(res, "\n"), "\r")
+	}
+	return writeConfig(path, res)
 }
 
-// isOurs reports whether a notify statement is `[<something>, "codex-notify"]`.
+// isOurs reports whether a notify statement is `[<something>, "codex-notify"]`,
+// or that wrapped by the ChatGPT desktop app as `[<helper>, "turn-ended",
+// "--previous-notify", "<JSON array>"]` (openai/codex#28404).
 func isOurs(span string) bool {
 	argv := parseNotifyArgv(span)
-	return len(argv) == 2 && argv[1] == "codex-notify"
+	if len(argv) == 2 && argv[1] == "codex-notify" {
+		return true
+	}
+	if len(argv) == 4 && argv[1] == "turn-ended" && argv[2] == "--previous-notify" {
+		var inner []string
+		if json.Unmarshal([]byte(argv[3]), &inner) == nil && len(inner) == 2 && inner[1] == "codex-notify" {
+			return true
+		}
+	}
+	return false
 }
 
 // parseNotifyArgv reads the string array of a `notify = [...]` statement. It
