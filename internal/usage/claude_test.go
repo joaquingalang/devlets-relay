@@ -109,6 +109,19 @@ func TestReadClaudeTimeoutTripsGuard(t *testing.T) {
 	}
 }
 
+// A caller's own cancellation (Ctrl-C, the tick's overall limit) is not the
+// probe's timeout: it must not trip the guard, which would turn probes off.
+func TestReadClaudeParentCancelIsNotSpent(t *testing.T) {
+	useFake(t, "usage-spent.jsonl")
+	t.Setenv("FAKECLAUDE_SLEEP", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	res, err := ReadClaude(ctx, fakeBin, nil, 10*time.Second)
+	if err == nil || res.Spent || res.HasReading {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
 func TestReadClaudeNoReport(t *testing.T) {
 	useFake(t, "usage-none.jsonl")
 	res, err := ReadClaude(context.Background(), fakeBin, nil, 10*time.Second)

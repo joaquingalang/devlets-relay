@@ -193,6 +193,11 @@ func ReadClaude(ctx context.Context, claudePath string, saved []string, timeout 
 	_ = cmd.Wait()
 	timedOut := tctx.Err() != nil
 	stop()
+	// The caller giving up is not the probe running long: report it as an
+	// error, so it never trips the guard.
+	if err := ctx.Err(); err != nil {
+		return ClaudeResult{}, err
+	}
 	if timedOut {
 		return ClaudeResult{Spent: true}, nil
 	}
