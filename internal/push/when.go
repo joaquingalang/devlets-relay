@@ -78,7 +78,13 @@ func ShouldProbe(tool string, why Trigger, cfg *store.Config, st *store.State, n
 	switch why {
 	case Timer:
 		if check.Same >= idleAfterSame {
-			return age > timerIdle
+			// A signed-out or failing tool never gets a reading, so measure the
+			// hourly wait from the later of the last reading and the last try.
+			last := seen
+			if attempt.After(last) {
+				last = attempt
+			}
+			return now.Sub(last) > timerIdle
 		}
 		return age > timerStale
 	case Stop:

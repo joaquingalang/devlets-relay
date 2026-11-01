@@ -10,6 +10,24 @@ import (
 
 func ago(d time.Duration) time.Time { return t0.Add(-d) }
 
+// A signed-out tool never gets a reading, so once idle the hourly wait is
+// measured from the last attempt: it backs off instead of probing every tick.
+func TestTimerIdleBackoffWithoutReadings(t *testing.T) {
+	cfg := &store.Config{Claude: store.Hook{Hooked: true}, ClaudePath: "/claude"}
+	st := &store.State{ClaudeCheck: store.Check{Same: 3}, ClaudeAttemptAt: ago(30 * time.Minute)}
+	if ShouldProbe("claude", Timer, cfg, st, t0) {
+		t.Error("idle and attempted 30 min ago: should wait for the hour")
+	}
+	st.ClaudeAttemptAt = ago(61 * time.Minute)
+	if !ShouldProbe("claude", Timer, cfg, st, t0) {
+		t.Error("idle and attempted 61 min ago: should probe")
+	}
+	st.ClaudeCheck.Same, st.ClaudeAttemptAt = 0, ago(11*time.Minute)
+	if !ShouldProbe("claude", Timer, cfg, st, t0) {
+		t.Error("not idle: the 10-minute staleness still applies")
+	}
+}
+
 func TestShouldProbe(t *testing.T) {
 	min := time.Minute
 	cases := []struct {
