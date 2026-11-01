@@ -24,6 +24,10 @@ var Log io.Writer = io.Discard
 // sets this variable instead of push importing claude.
 var UnhookClaude func(previous *string) error
 
+// RemoveBackground turns the timer and the Stop hook off before the tools are
+// restored. background imports this package, so main sets it.
+var RemoveBackground func(cfg *store.Config) error
+
 const (
 	minBackoff = 60 * time.Second
 	maxBackoff = 15 * time.Minute
@@ -183,6 +187,12 @@ func unlink(started *store.Config, now time.Time, canSave bool) {
 		return
 	}
 	failed := false
+	if RemoveBackground != nil && (cfg.Background.Timer || cfg.Background.StopHook) {
+		if RemoveBackground(cfg) != nil {
+			failed = true
+			logf("could not turn off the background checks")
+		}
+	}
 	if cfg.Claude.Hooked {
 		if UnhookClaude == nil || UnhookClaude(cfg.Claude.Previous) != nil {
 			failed = true

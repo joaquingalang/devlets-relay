@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/mailbox"
 	"github.com/joaquingalang/devlets-relay/internal/mailbox/mailboxtest"
 	"github.com/joaquingalang/devlets-relay/internal/push"
+	"github.com/joaquingalang/devlets-relay/internal/schedule"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 )
 
@@ -27,6 +29,31 @@ type env struct {
 	srv    *mailboxtest.Server
 	claude string // settings.json
 	codex  string // config.toml
+
+	mu    sync.Mutex
+	sched []string // every command the fake scheduler was asked to run
+}
+
+// schedCalls returns the scheduler commands seen so far.
+func (e *env) schedCalls() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.sched...)
+}
+
+// schedSaw counts the scheduler commands containing every word.
+func (e *env) schedSaw(words ...string) int {
+	n := 0
+	for _, c := range e.schedCalls() {
+		ok := true
+		for _, w := range words {
+			ok = ok && strings.Contains(c, w)
+		}
+		if ok {
+			n++
+		}
+	}
+	return n
 }
 
 // phoneUA is what mailboxtest sends for the requests the test plays as the phone.
@@ -50,13 +77,39 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	oldExe, oldCodex, oldPoll := executable, readCodex, pollEvery
-	exe := filepath.Join(t.TempDir(), "devlets")
+	exeDir := t.TempDir()
+	exe := filepath.Join(exeDir, "devlets")
+	// the Windows companion is already there, so setup never downloads it
+	if err := os.WriteFile(filepath.Join(exeDir, "devletsw.exe"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// nothing real is found or run: no claude, codex or node on any search path
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	oldRun, oldRunInput := schedule.Run, schedule.RunInput
+	schedule.Run = func(name string, args ...string) ([]byte, error) {
+		e.mu.Lock()
+		e.sched = append(e.sched, name+" "+strings.Join(args, " "))
+		e.mu.Unlock()
+		return nil, nil
+	}
+	schedule.RunInput = func(in []byte, name string, args ...string) ([]byte, error) {
+		e.mu.Lock()
+		e.sched = append(e.sched, name+" "+strings.Join(args, " ")+" <<"+string(in))
+		e.mu.Unlock()
+		return nil, nil
+	}
+	t.Cleanup(func() { schedule.Run, schedule.RunInput = oldRun, oldRunInput })
 	executable = func() (string, error) { return exe, nil }
 	readCodex = func(ctx context.Context) (contract.Tool, error) {
 		return contract.Tool{ReadAt: time.Now().UTC(), Windows: []contract.Window{{ID: "5h", UsedPercent: 7, ResetsAt: time.Now().Add(time.Hour).UTC()}}}, nil
 	}
 	pollEvery = 10 * time.Millisecond
-	t.Cleanup(func() { executable, readCodex, pollEvery = oldExe, oldCodex, oldPoll })
+	t.Cleanup(func() { executable, readCodex, pollEvery, waitingHook = oldExe, oldCodex, oldPoll, nil })
 	return e
 }
 
@@ -69,16 +122,19 @@ func (e *env) opts(yes bool) Options {
 // being rewritten; reading it earlier would block Windows renames), then posts
 // a hello as the phone would.
 func (e *env) phone(name string) {
-	n0 := len(e.puts())
+	// the hello goes out once the CLI is waiting for it, so its config is
+	// final (setup rewrites it after the push) and no longer being written
+	ready := make(chan struct{})
+	var once sync.Once
+	waitingHook = func() { once.Do(func() { close(ready) }) }
 	go func() {
-		for i := 0; i < 1000; i++ {
-			if len(e.puts()) > n0 {
-				if cfg, err := store.LoadConfig(); err == nil {
-					e.hello(cfg, name)
-					return
-				}
-			}
-			time.Sleep(5 * time.Millisecond)
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			return
+		}
+		if cfg, err := store.LoadConfig(); err == nil {
+			e.hello(cfg, name)
 		}
 	}()
 }
@@ -145,7 +201,7 @@ func linkOnce(t *testing.T, e *env) *store.Config {
 	t.Helper()
 	e.phone("Pixel 8")
 	var out bytes.Buffer
-	if err := Run(context.Background(), strings.NewReader("y\ny\n"), &out, e.opts(false)); err != nil {
+	if err := Run(context.Background(), strings.NewReader("y\ny\nn\n"), &out, e.opts(false)); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	cfg, err := store.LoadConfig()
@@ -159,12 +215,12 @@ func TestLinkFlow(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
 	var out bytes.Buffer
-	if err := Run(context.Background(), strings.NewReader("y\ny\n"), &out, e.opts(false)); err != nil {
+	if err := Run(context.Background(), strings.NewReader("y\ny\nn\n"), &out, e.opts(false)); err != nil {
 		t.Fatalf("Run: %v\n%s", err, out.String())
 	}
 	s := out.String()
 	t.Log("\n" + s)
-	if !strings.Contains(s, "Send Claude usage? This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]") ||
+	if !strings.Contains(s, "Send Claude usage? This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]") ||
 		!strings.Contains(s, "Send Codex usage? This runs Devlets after each Codex reply. [Y/n]") {
 		t.Errorf("questions missing:\n%s", s)
 	}

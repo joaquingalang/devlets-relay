@@ -1,0 +1,163 @@
+// Package background sets up and removes the 15-minute timer and the Claude
+// Code Stop hook (RB4, RB6, RB8, RB9, RB12). Every way a link starts or ends
+// goes through here, so unlinking always leaves the scheduler and
+// settings.json as they were before linking.
+package background
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/joaquingalang/devlets-relay/internal/claude"
+	"github.com/joaquingalang/devlets-relay/internal/mailbox"
+	"github.com/joaquingalang/devlets-relay/internal/push"
+	"github.com/joaquingalang/devlets-relay/internal/schedule"
+	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/tick"
+	"github.com/joaquingalang/devlets-relay/internal/update"
+	"github.com/joaquingalang/devlets-relay/internal/usage"
+)
+
+const (
+	// Question is the RB8 offer, asked at link, setup and once for old links.
+	Question = "Devlets can now check your Claude and Codex limits every 15 minutes in the background, and when Claude Code finishes a reply, so your phone stays current when you use the desktop apps or VS Code. Turn this on? [Y/n]"
+	// MacNotice is printed before Question on macOS.
+	MacNotice = "macOS will show a \"Background item added\" notice for devlets."
+
+	msgNotPinned   = "Run devlets update first, then devlets setup."
+	msgNoScheduler = "Background checks are off on this computer: no scheduler was found. Everything else works."
+	msgStopLeft    = "Your Claude Code Stop hook was changed after linking, so Devlets left it as it is."
+)
+
+// Seams for tests.
+var (
+	installTimer   = schedule.Install
+	removeTimer    = schedule.Remove
+	hookStop       = claude.HookStop
+	unhookStop     = claude.UnhookStop
+	fetchCompanion = update.FetchCompanion
+	find           = usage.Find
+	runTick        = tick.Run
+)
+
+// companionPath is the windowless binary the Windows task runs.
+func companionPath(exe string) string {
+	return filepath.Join(filepath.Dir(exe), "devletsw.exe")
+}
+
+// Setup turns the background checks on for a linked computer: it saves where
+// the tools live, installs the timer, adds the Claude Stop hook and runs one
+// check. cfg is saved after each step, so a failure midway leaves an accurate
+// record. A step that cannot be done is reported and skipped; the rest still
+// goes ahead.
+func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, client *mailbox.Client) error {
+	if cfg.Claude.Hooked {
+		if p, ok := find("claude"); ok {
+			cfg.ClaudePath = p
+		} else {
+			fmt.Fprintln(out, usage.MissingClaude)
+		}
+	}
+	if cfg.Codex.Hooked {
+		if p, ok := find("codex"); ok {
+			cfg.CodexPath = p
+		} else {
+			fmt.Fprintln(out, usage.MissingCodex)
+		}
+	}
+	node, _ := find("node")
+	cfg.ProbeEnv = usage.CaptureEnv(os.Environ(), node)
+	if err := store.SaveConfig(cfg); err != nil {
+		return fmt.Errorf("could not save the background settings: %w", err)
+	}
+
+	timerOK := true
+	if runtime.GOOS == "windows" {
+		if _, err := os.Stat(companionPath(exe)); err != nil {
+			if ferr := fetchCompanion(ctx); ferr != nil {
+				timerOK = false
+				if errors.Is(ferr, update.ErrNotPinned) {
+					fmt.Fprintln(out, msgNotPinned)
+				} else {
+					fmt.Fprintf(out, "Could not download the background helper: %v\n", ferr)
+				}
+			}
+		}
+	}
+	if timerOK {
+		switch err := installTimer(exe); {
+		case err == nil:
+			cfg.Background.Timer = true
+			cfg.Background.Declined = false
+			if err := store.SaveConfig(cfg); err != nil {
+				return fmt.Errorf("could not save the background settings: %w", err)
+			}
+		case errors.Is(err, schedule.ErrUnavailable):
+			fmt.Fprintln(out, msgNoScheduler)
+		default:
+			fmt.Fprintf(out, "Could not set up the 15-minute timer: %v\n", err)
+		}
+	}
+
+	if cfg.Claude.Hooked {
+		carried := claude.StopCreated{Hooks: cfg.Background.CreatedHooks, Stop: cfg.Background.CreatedStop}
+		created, err := hookStop(exe, carried)
+		if err != nil {
+			fmt.Fprintf(out, "Could not add the Claude Code reply hook: %v\n", err)
+		} else {
+			cfg.Background.StopHook = true
+			cfg.Background.Declined = false
+			cfg.Background.CreatedHooks, cfg.Background.CreatedStop = created.Hooks, created.Stop
+			if err := store.SaveConfig(cfg); err != nil {
+				// the flags would be lost: put settings.json back now
+				_ = unhookStop(created)
+				cfg.Background.StopHook = false
+				cfg.Background.CreatedHooks, cfg.Background.CreatedStop = false, false
+				return fmt.Errorf("could not save the background settings: %w", err)
+			}
+		}
+	}
+
+	if cfg.Background.Timer || cfg.Background.StopHook {
+		_ = runTick(ctx, cfg, client, push.Force, time.Now())
+	}
+	return nil
+}
+
+// Remove turns the background checks off: the timer and the Stop hook. A step
+// that fails is reported by the returned error and its flag is kept, so
+// config.json still holds what is left to undo.
+func Remove(out io.Writer, cfg *store.Config) error {
+	var failed error
+	if cfg.Background.Timer {
+		if err := removeTimer(); err != nil {
+			failed = fmt.Errorf("could not remove the 15-minute timer: %w", err)
+			fmt.Fprintf(out, "Could not remove the 15-minute timer: %v\n", err)
+		} else {
+			cfg.Background.Timer = false
+			_ = store.SaveConfig(cfg)
+		}
+	}
+	if cfg.Background.StopHook {
+		err := unhookStop(claude.StopCreated{Hooks: cfg.Background.CreatedHooks, Stop: cfg.Background.CreatedStop})
+		if errors.Is(err, claude.ErrStopChanged) {
+			fmt.Fprintln(out, msgStopLeft)
+			err = nil
+		}
+		if err != nil {
+			failed = fmt.Errorf("could not remove the Claude Code reply hook: %w", err)
+			fmt.Fprintf(out, "Could not remove the Claude Code reply hook: %v\n", err)
+		} else {
+			cfg.Background.StopHook = false
+			cfg.Background.CreatedHooks, cfg.Background.CreatedStop = false, false
+			_ = store.SaveConfig(cfg)
+		}
+	}
+	return failed
+}

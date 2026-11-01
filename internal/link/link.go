@@ -15,10 +15,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/joaquingalang/devlets-relay/internal/background"
 	"github.com/joaquingalang/devlets-relay/internal/claude"
 	"github.com/joaquingalang/devlets-relay/internal/codex"
 	"github.com/joaquingalang/devlets-relay/internal/contract"
@@ -241,7 +243,7 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	hasClaude, hasCodex := detect()
 	wantClaude, wantCodex := false, false
 	if hasClaude && !opts.NoClaude {
-		wantClaude = yesNo(r, out, opts, "Send Claude usage? This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]")
+		wantClaude = yesNo(r, out, opts, "Send Claude usage? This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]")
 	}
 	if hasCodex && !opts.NoCodex {
 		wantCodex = yesNo(r, out, opts, "Send Codex usage? This runs Devlets after each Codex reply. [Y/n]")
@@ -250,6 +252,7 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 		fmt.Fprintln(out, msgNothingToLink)
 		return ErrReported
 	}
+	wantBackground := askBackground(r, out, opts)
 
 	// 1. read Codex first, before anything changes
 	var codexTool *contract.Tool
@@ -356,6 +359,16 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	}
 	_ = store.SaveState(st)
 
+	// the background checks, once the hooks are saved and the first reading is out
+	if wantBackground {
+		if err := background.Setup(ctx, out, cfg, exe, client); err != nil {
+			fmt.Fprintln(out, err)
+		}
+	} else {
+		cfg.Background.Declined = true
+		_ = store.SaveConfig(cfg)
+	}
+
 	// 5. the code, then wait for the phone
 	printCode(out, URL(boxID, key), crypto.ConfirmCode(key))
 	err = waitHello(ctx, out, client, boxID, writeToken, key, nil, opts.HelloTimeout)
@@ -442,6 +455,11 @@ func teardown(ctx context.Context, out io.Writer, cfg *store.Config, client *mai
 // previous values) and returns an error.
 func restoreTools(out io.Writer, cfg *store.Config) error {
 	failed := false
+	// the timer and the Stop hook first: they run the tools being restored
+	if err := background.Remove(out, cfg); err != nil {
+		failed = true
+		fmt.Fprintln(out, "Fix that, then run devlets unlink again.")
+	}
 	if cfg.Claude.Hooked {
 		var prev json.RawMessage
 		if cfg.Claude.Previous != nil {
@@ -576,4 +594,78 @@ func codexConfigPath() string {
 	}
 	h, _ := os.UserHomeDir()
 	return filepath.Join(h, ".codex", "config.toml")
+}
+
+// askBackground asks the RB8 question (with the macOS notice when it applies).
+func askBackground(r *bufio.Reader, out io.Writer, opts Options) bool {
+	if runtime.GOOS == "darwin" {
+		fmt.Fprintln(out, background.MacNotice)
+	}
+	return yesNo(r, out, opts, background.Question)
+}
+
+// NeedsOffer says whether an existing link should be offered the background
+// checks: it has neither, and the user has not said no.
+func NeedsOffer(cfg *store.Config) bool {
+	return cfg != nil && !cfg.Background.Timer && !cfg.Background.StopHook && !cfg.Background.Declined
+}
+
+// OfferBackground is the one-time "turn this on?" for a link made before the
+// background checks existed. It never asks without a terminal. A no is
+// remembered (Declined) so it is not asked again; a yes runs Setup. It returns
+// whether the checks were turned on.
+func OfferBackground(r *bufio.Reader, out io.Writer, opts Options, cfg *store.Config) bool {
+	if !opts.Terminal || !NeedsOffer(cfg) {
+		return false
+	}
+	opts.Yes = false
+	if !askBackground(r, out, opts) {
+		cfg.Background.Declined = true
+		_ = store.SaveConfig(cfg)
+		return false
+	}
+	return runSetup(context.Background(), out, opts, cfg)
+}
+
+// runSetup is Setup with the executable and the client filled in.
+func runSetup(ctx context.Context, out io.Writer, opts Options, cfg *store.Config) bool {
+	exe, err := executable()
+	if err != nil {
+		exe = "devlets"
+	}
+	client := &mailbox.Client{Base: apiFor(opts, cfg), Version: Version}
+	sctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	if err := background.Setup(sctx, out, cfg, exe, client); err != nil {
+		fmt.Fprintln(out, err)
+		return false
+	}
+	return true
+}
+
+// Setup is `devlets setup`: turn the background checks on for this link.
+// in nil means there is no terminal, and then only --yes may go ahead.
+func Setup(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
+	cfg, err := store.LoadConfig()
+	if errors.Is(err, store.ErrNotLinked) {
+		fmt.Fprintln(out, "Not linked. Run devlets link.")
+		return ErrReported
+	}
+	if err != nil {
+		return fmt.Errorf("cannot read the saved link: %w", err)
+	}
+	if in == nil {
+		if !opts.Yes {
+			return ErrNoTerminal
+		}
+		in = strings.NewReader("")
+	}
+	if !askBackground(bufio.NewReader(in), out, opts) {
+		fmt.Fprintln(out, "Cancelled. Nothing changed.")
+		return nil
+	}
+	if !runSetup(ctx, out, opts, cfg) {
+		return ErrReported
+	}
+	return nil
 }

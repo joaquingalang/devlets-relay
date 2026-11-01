@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/joaquingalang/devlets-relay/internal/background"
 	"github.com/joaquingalang/devlets-relay/internal/claude"
 	"github.com/joaquingalang/devlets-relay/internal/codex"
 	"github.com/joaquingalang/devlets-relay/internal/link"
@@ -28,6 +30,7 @@ const usage = `Usage: devlets <command>
 
 Commands:
   link          Link this computer to your phone
+  setup         Turn on background checks
   status        Show what is linked and the last reading
   unlink        Remove the link and the hooks
   update        Install the latest version
@@ -68,9 +71,11 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "--version", "-version", "version":
+		offerBackground(stdin, stdout, stderr)
 		fmt.Fprintln(stdout, version)
 		return 0
 	case "-h", "--help", "help":
+		offerBackground(stdin, stdout, stderr)
 		fmt.Fprint(stdout, usage)
 		return 0
 	case "claude-statusline":
@@ -101,9 +106,13 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runTick(stderr)
 	case "link":
 		return runLink(args[1:], stdin, stdout, stderr)
+	case "setup":
+		return runSetup(args[1:], stdin, stdout, stderr)
 	case "update":
+		offerBackground(stdin, stdout, stderr)
 		return runUpdate(stdout, stderr)
 	case "status":
+		offerBackground(stdin, stdout, stderr)
 		link.Version = version
 		update.Current = version
 		link.AfterStatus = func(out io.Writer) { update.Notice(out, time.Now()) }
@@ -150,6 +159,69 @@ func runUpdate(stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Updated devlets %s to %s.\n", version, latest)
+	clearProbeOff()
+	return 0
+}
+
+// clearProbeOff lifts the Claude probe guard after an update (RB1): the new
+// version may fix what tripped it.
+func clearProbeOff() {
+	if cfg, err := store.LoadConfig(); err == nil && cfg.ClaudeProbeOff {
+		cfg.ClaudeProbeOff = false
+		_ = store.SaveConfig(cfg)
+	}
+}
+
+// offerBackground is the one-time "turn this on?" for a link made before the
+// background checks existed. It asks only when linked, a terminal is attached
+// and the user has not answered yet.
+func offerBackground(stdin io.Reader, stdout, stderr io.Writer) {
+	cfg, err := store.LoadConfig()
+	if err != nil || !link.NeedsOffer(cfg) {
+		return
+	}
+	in, closeIn := promptInput(stdin)
+	defer closeIn()
+	if in == nil {
+		return
+	}
+	link.Version = version
+	update.Current = version
+	wirePush(stderr)
+	link.OfferBackground(bufio.NewReader(in), stdout, link.Options{Terminal: true}, cfg)
+}
+
+// runSetup is `devlets setup [--yes]`.
+func runSetup(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	opts := link.Options{}
+	for _, a := range args {
+		switch a {
+		case "--yes", "-y":
+			opts.Yes = true
+		default:
+			fmt.Fprintf(stderr, "devlets setup: unknown flag %q\n", a)
+			return 2
+		}
+	}
+	link.Version = version
+	update.Current = version
+	in, closeIn := promptInput(stdin)
+	defer closeIn()
+	opts.Terminal = in != nil
+	wirePush(stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := link.Setup(ctx, in, stdout, opts); err != nil {
+		if errors.Is(err, link.ErrReported) {
+			return 1
+		}
+		if errors.Is(err, link.ErrNoTerminal) {
+			fmt.Fprintln(stderr, "devlets setup needs a terminal to ask before changing your settings. Run it in a terminal, or pass --yes.")
+			return 1
+		}
+		fmt.Fprintf(stderr, "devlets setup: %v\n", err)
+		return 1
+	}
 	return 0
 }
 
@@ -203,6 +275,7 @@ func apiBase(cfg *store.Config) string {
 // wirePush points push's diagnostics at w and gives it the Claude unhook.
 func wirePush(w io.Writer) {
 	push.Log = w
+	push.RemoveBackground = func(cfg *store.Config) error { return background.Remove(w, cfg) }
 	push.UnhookClaude = func(previous *string) error {
 		var prev json.RawMessage
 		if previous != nil {

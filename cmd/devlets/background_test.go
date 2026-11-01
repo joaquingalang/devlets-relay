@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/joaquingalang/devlets-relay/internal/crypto"
+	"github.com/joaquingalang/devlets-relay/internal/mailbox"
+	"github.com/joaquingalang/devlets-relay/internal/mailbox/mailboxtest"
+	"github.com/joaquingalang/devlets-relay/internal/push"
+	"github.com/joaquingalang/devlets-relay/internal/store"
+)
+
+// oldLink saves a link made before the background checks existed.
+func oldLink(t *testing.T) {
+	t.Helper()
+	t.Setenv("DEVLETS_CONFIG_DIR", filepath.Join(t.TempDir(), "d"))
+	srv := mailboxtest.New()
+	t.Cleanup(srv.Close)
+	key, _ := crypto.NewKey()
+	client := &mailbox.Client{Base: srv.URL, Version: "test"}
+	id, wt, err := client.Create(context.Background(), crypto.TokenHash(crypto.ReadToken(key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &store.Config{APIBase: srv.URL, BoxID: id, WriteToken: wt, Key: crypto.B64(key), Computer: "PC", Claude: store.Hook{Hooked: true}}
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func withTerminal(t *testing.T, answers string) {
+	t.Helper()
+	old := promptInput
+	promptInput = func(io.Reader) (io.Reader, func()) { return strings.NewReader(answers), func() {} }
+	t.Cleanup(func() { promptInput = old })
+}
+
+func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
+	oldLink(t)
+	withTerminal(t, "n\n")
+	var out, errb bytes.Buffer
+	if code := runWith([]string{"status"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("exit %d %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "Turn this on? [Y/n]") {
+		t.Fatalf("not asked:\n%s", out.String())
+	}
+	if cfg := mustLoad(t); !cfg.Background.Declined {
+		t.Fatal("the no was not remembered")
+	}
+	out.Reset()
+	withTerminal(t, "y\n")
+	runWith([]string{"status"}, strings.NewReader(""), &out, &errb)
+	if strings.Contains(out.String(), "Turn this on?") {
+		t.Fatalf("asked twice:\n%s", out.String())
+	}
+}
+
+func TestOfferRunsAtVersionAndHelpToo(t *testing.T) {
+	for _, cmd := range []string{"--version", "help"} {
+		oldLink(t)
+		withTerminal(t, "n\n")
+		var out, errb bytes.Buffer
+		runWith([]string{cmd}, strings.NewReader(""), &out, &errb)
+		if !strings.Contains(out.String(), "Turn this on? [Y/n]") || !mustLoad(t).Background.Declined {
+			t.Errorf("%s: %s", cmd, out.String())
+		}
+	}
+}
+
+func TestOfferNeverWithoutTerminal(t *testing.T) {
+	oldLink(t) // TestMain leaves promptInput with no terminal
+	var out, errb bytes.Buffer
+	runWith([]string{"status"}, strings.NewReader("y\n"), &out, &errb)
+	if strings.Contains(out.String(), "Turn this on?") || mustLoad(t).Background.Declined {
+		t.Fatalf("asked without a terminal:\n%s", out.String())
+	}
+}
+
+func TestSetupNotLinked(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", filepath.Join(t.TempDir(), "d"))
+	var out, errb bytes.Buffer
+	if code := runWith([]string{"setup", "--yes"}, strings.NewReader(""), &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if strings.TrimSpace(out.String()) != "Not linked. Run devlets link." {
+		t.Fatalf("got %q", out.String())
+	}
+}
+
+func TestSetupNeedsATerminalOrYes(t *testing.T) {
+	oldLink(t)
+	var out, errb bytes.Buffer
+	if code := runWith([]string{"setup"}, strings.NewReader(""), &out, &errb); code != 1 || !strings.Contains(errb.String(), "needs a terminal") {
+		t.Fatalf("exit %d %q", code, errb.String())
+	}
+	if code := runWith([]string{"setup", "--bogus"}, strings.NewReader(""), &out, &errb); code != 2 {
+		t.Fatalf("unknown flag: exit %d", code)
+	}
+}
+
+func TestUsageListsSetup(t *testing.T) {
+	var out, errb bytes.Buffer
+	run([]string{"help"}, &out, &errb)
+	if !strings.Contains(out.String(), "  setup         Turn on background checks\n") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestUpdateClearsProbeOff(t *testing.T) {
+	oldLink(t)
+	cfg := mustLoad(t)
+	cfg.ClaudeProbeOff = true
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	clearProbeOff()
+	if mustLoad(t).ClaudeProbeOff {
+		t.Fatal("the guard stayed on")
+	}
+}
+
+func TestWirePushRemovesBackground(t *testing.T) {
+	wirePush(io.Discard)
+	if push.RemoveBackground == nil {
+		t.Fatal("push.RemoveBackground not wired")
+	}
+}
+
+func mustLoad(t *testing.T) *store.Config {
+	t.Helper()
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}

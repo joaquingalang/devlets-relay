@@ -541,3 +541,44 @@ func TestSelectGatesEachFlag(t *testing.T) {
 		t.Fatal("no flag, not asked")
 	}
 }
+
+func TestPush404RemovesBackground(t *testing.T) {
+	r := setup(t)
+	r.cfg.Claude = store.Hook{Hooked: true}
+	r.cfg.Background = store.Background{Timer: true, StopHook: true}
+	st := r.state(t)
+	push.UnhookClaude = func(*string) error { return nil }
+	var removed, sawHookedClaude bool
+	push.RemoveBackground = func(cfg *store.Config) error {
+		removed = true
+		sawHookedClaude = cfg.Claude.Hooked // background goes first, tools after
+		return nil
+	}
+	t.Cleanup(func() { push.UnhookClaude, push.RemoveBackground = nil, nil })
+	r.srv.DeleteBox(r.cfg.BoxID)
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
+		t.Fatal(err)
+	}
+	if !removed || !sawHookedClaude {
+		t.Fatalf("removed %v, hooked at the time %v", removed, sawHookedClaude)
+	}
+	if _, err := store.LoadConfig(); !errors.Is(err, store.ErrNotLinked) {
+		t.Fatalf("want ErrNotLinked, got %v", err)
+	}
+}
+
+func TestPush404KeepsConfigWhenBackgroundRemovalFails(t *testing.T) {
+	r := setup(t)
+	r.cfg.Claude = store.Hook{Hooked: true}
+	r.cfg.Background = store.Background{Timer: true}
+	st := r.state(t)
+	push.UnhookClaude = func(*string) error { return nil }
+	push.RemoveBackground = func(*store.Config) error { return errors.New("denied") }
+	t.Cleanup(func() { push.UnhookClaude, push.RemoveBackground = nil, nil })
+	r.srv.DeleteBox(r.cfg.BoxID)
+	_ = push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now)
+	cfg, err := store.LoadConfig()
+	if err != nil || !cfg.Background.Timer {
+		t.Fatalf("config must stay with the flag: %v %+v", err, cfg)
+	}
+}

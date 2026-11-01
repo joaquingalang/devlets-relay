@@ -279,3 +279,9 @@ func TestTick404Unlinks(t *testing.T) {
 		t.Fatalf("want ErrNotLinked, got %v", err)
 	}
 }
+
+// No test may reach a real terminal: the background offer would ask on it.
+func TestMain(m *testing.M) {
+	promptInput = func(io.Reader) (io.Reader, func()) { return nil, func() {} }
+	os.Exit(m.Run())
+}
