@@ -122,6 +122,8 @@ func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbo
 	if readCodex && !Due(cur.LastPush, reading, now, cur.NextAllowed) {
 		return nil
 	}
+	// Stamp the outgoing reading only: state.json's reading stays unstamped.
+	reading.RelayVersion = RelayVersion
 
 	key, err := crypto.UnB64(cfg.Key)
 	if err != nil {

@@ -54,6 +54,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Dev builds stamp no relayVersion on the readings they send.
+	if version != "dev" {
+		push.RelayVersion = version
+	}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2

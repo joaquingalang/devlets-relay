@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 )
 
@@ -397,5 +398,27 @@ func TestCorruptStateHealsWithClaudeReading(t *testing.T) {
 	st, err := store.LoadState()
 	if err != nil || len(st.Reading.Tools["claude"].Windows) != 2 || len(e.pushes) != 1 {
 		t.Fatalf("not healed: %+v %v pushes=%v", st, err, e.pushes)
+	}
+}
+
+func TestStatusLineRedrawDoesNotPushForVersion(t *testing.T) {
+	old := push.RelayVersion
+	push.RelayVersion = "0.3.0"
+	t.Cleanup(func() { push.RelayVersion = old })
+	e := setup(t, nil)
+	in := golden(t, "claude-statusline-with-rate-limits.json")
+	_ = RunStatusLine(bytes.NewReader(in), &bytes.Buffer{}, e.cfg, now)
+	// a push that stamped the version, as push.Run records it
+	st, _ := store.LoadState()
+	stamped := st.Reading
+	stamped.RelayVersion = "0.3.0"
+	st.LastPush = store.Pushed{At: now, Reading: stamped}
+	_ = store.SaveState(st)
+	e.pushes = nil
+	for i := 1; i <= 50; i++ {
+		_ = RunStatusLine(bytes.NewReader(in), &bytes.Buffer{}, e.cfg, now.Add(time.Duration(i)*time.Second))
+	}
+	if len(e.pushes) != 0 {
+		t.Fatalf("pushed %d times", len(e.pushes))
 	}
 }

@@ -63,3 +63,42 @@ func TestDue(t *testing.T) {
 		})
 	}
 }
+
+func TestDueWhenRelayVersionDiffers(t *testing.T) {
+	old := RelayVersion
+	RelayVersion = "0.3.0"
+	t.Cleanup(func() { RelayVersion = old })
+	next := reading([]string{"claude"}, map[string][]contract.Window{"claude": {win("5h", 10, reset)}})
+	for _, prev := range []string{"0.2.1", ""} {
+		lr := next
+		lr.RelayVersion = prev
+		last := store.Pushed{At: t0, Reading: lr}
+		if !Due(last, next, t0.Add(10*time.Second), time.Time{}) {
+			t.Fatalf("previous %q: want due", prev)
+		}
+		if Due(last, next, t0.Add(10*time.Second), t0.Add(time.Minute)) {
+			t.Fatalf("previous %q: due before nextAllowed", prev)
+		}
+	}
+	same := next
+	same.RelayVersion = "0.3.0"
+	if Due(store.Pushed{At: t0, Reading: same}, next, t0.Add(10*time.Second), time.Time{}) {
+		t.Fatal("same version must not be due")
+	}
+}
+
+func TestDueIgnoresResetJitter(t *testing.T) {
+	last := store.Pushed{At: t0, Reading: reading([]string{"claude"}, map[string][]contract.Window{"claude": {win("5h", 10, reset)}})}
+	mk := func(d time.Duration) contract.Reading {
+		return reading([]string{"claude"}, map[string][]contract.Window{"claude": {win("5h", 10, reset.Add(d))}})
+	}
+	if Due(last, mk(89*time.Second), t0.Add(6*time.Minute), time.Time{}) {
+		t.Fatal("89 s of jitter must not be due")
+	}
+	if Due(last, mk(-89*time.Second), t0.Add(6*time.Minute), time.Time{}) {
+		t.Fatal("-89 s of jitter must not be due")
+	}
+	if !Due(last, mk(91*time.Second), t0.Add(6*time.Minute), time.Time{}) {
+		t.Fatal("91 s must be due")
+	}
+}

@@ -408,3 +408,37 @@ func TestCorruptStateWithoutReadingStaysUntouched(t *testing.T) {
 		t.Fatalf("corrupt state replaced without a reading: %q", b)
 	}
 }
+
+func TestPushStampsRelayVersionNotState(t *testing.T) {
+	old := push.RelayVersion
+	push.RelayVersion = "0.3.0"
+	t.Cleanup(func() { push.RelayVersion = old })
+	r := setup(t)
+	r.cfg.Claude.Hooked = true
+	st := r.state(t)
+	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err != nil {
+		t.Fatal(err)
+	}
+	env, code := r.srv.PhoneGet(r.cfg.BoxID, crypto.ReadToken(r.key))
+	if code != 200 {
+		t.Fatalf("phone get %d", code)
+	}
+	pt, err := crypto.Open(r.key, r.cfg.BoxID, *env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got contract.Reading
+	if err := json.Unmarshal(pt, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.RelayVersion != "0.3.0" {
+		t.Fatalf("envelope relayVersion = %q", got.RelayVersion)
+	}
+	saved, _ := store.LoadState()
+	if saved.Reading.RelayVersion != "" {
+		t.Fatalf("state reading stamped: %q", saved.Reading.RelayVersion)
+	}
+	if saved.LastPush.Reading.RelayVersion != "0.3.0" {
+		t.Fatalf("lastPush reading = %q", saved.LastPush.Reading.RelayVersion)
+	}
+}

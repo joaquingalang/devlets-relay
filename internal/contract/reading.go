@@ -11,6 +11,8 @@ type Reading struct {
 	SentAt   time.Time       `json:"sentAt"`
 	Hooked   []string        `json:"hooked"`
 	Tools    map[string]Tool `json:"tools"`
+	// RelayVersion is the CLI's version, stamped on readings it sends.
+	RelayVersion string `json:"relayVersion,omitempty"`
 }
 
 // Tool is one coding tool's usage windows.
