@@ -537,6 +537,46 @@ func TestUnhookStopUserChanged(t *testing.T) {
 	}
 }
 
+// A user's own hook that happens to end in " claude-stop" is not ours: it is
+// neither adopted by HookStop nor removed by UnhookStop.
+func TestStopHookLeavesForeignClaudeStop(t *testing.T) {
+	p := tempSettings(t)
+	orig := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-notifier claude-stop"}]}]}}`
+	os.WriteFile(p, []byte(orig), 0o644)
+	if err := UnhookStop(StopCreated{}); !errors.Is(err, ErrStopChanged) {
+		t.Fatalf("unhook err %v", err)
+	}
+	if got := readFile(t, p); got != orig {
+		t.Fatalf("unhook touched: %s", got)
+	}
+	exe := filepath.Join(t.TempDir(), "devlets")
+	if _, err := HookStop(exe, StopCreated{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, p)
+	if !strings.Contains(got, "my-notifier claude-stop") || strings.Count(got, "claude-stop") != 2 {
+		t.Fatalf("foreign hook not kept beside ours: %s", got)
+	}
+	if err := UnhookStop(StopCreated{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, p); got != orig {
+		t.Fatalf("after unhook: %s", got)
+	}
+}
+
+func TestUnhookStopRefusesUnexpectedShape(t *testing.T) {
+	p := tempSettings(t)
+	orig := `{"hooks":{"Stop":{"hooks":[{"type":"command","command":"/x/devlets claude-stop"}]}}}`
+	os.WriteFile(p, []byte(orig), 0o644)
+	if err := UnhookStop(StopCreated{Hooks: true, Stop: true}); err == nil || errors.Is(err, ErrStopChanged) {
+		t.Fatalf("err %v", err)
+	}
+	if got := readFile(t, p); got != orig {
+		t.Fatalf("touched: %s", got)
+	}
+}
+
 func TestHookStopQuotesPath(t *testing.T) {
 	spaced := filepath.Join(t.TempDir(), "my tools", "devlets")
 	p := tempSettings(t)

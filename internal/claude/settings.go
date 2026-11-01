@@ -74,9 +74,12 @@ func shellPath(devletsPath string) string {
 
 // isOurCommand reports whether a status-line command is `<path to devlets>
 // claude-statusline` as hookCommand writes it, whatever the path.
-func isOurCommand(command string) bool {
+func isOurCommand(command string) bool { return isDevletsCommand(command, " claude-statusline") }
+
+// isDevletsCommand reports whether command is `<path to devlets><sub>` as
+// shellPath writes it, whatever the path.
+func isDevletsCommand(command, sub string) bool {
 	c := strings.TrimSpace(command)
-	const sub = " claude-statusline"
 	if !strings.HasSuffix(c, sub) {
 		return false
 	}
@@ -173,9 +176,9 @@ type StopCreated struct{ Hooks, Stop bool }
 
 const stopSub = " claude-stop"
 
-func isStopCommand(command string) bool {
-	return strings.HasSuffix(strings.TrimSpace(command), stopSub)
-}
+// isStopCommand reports whether a hook command is devlets' own claude-stop:
+// a user's hook that merely ends in " claude-stop" is not ours.
+func isStopCommand(command string) bool { return isDevletsCommand(command, stopSub) }
 
 // ourStopGroups returns, for each hooks.Stop group with a claude-stop command,
 // the group index and the index of that command in the group.
@@ -264,6 +267,9 @@ func UnhookStop(created StopCreated) error {
 	raw, err := readSettings(path)
 	if err != nil {
 		return err
+	}
+	if h := gjson.GetBytes(raw, "hooks"); h.Exists() && (!h.IsObject() || (h.Get("Stop").Exists() && !h.Get("Stop").IsArray())) {
+		return errors.New("Claude settings.json has an unexpected hooks value; leaving it alone")
 	}
 	ours := ourStopGroups(raw)
 	if len(ours) == 0 {
