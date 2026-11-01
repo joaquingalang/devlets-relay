@@ -241,12 +241,9 @@ func runPush(args []string, stderr io.Writer) int {
 	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
 	now := time.Now()
 	p, why := push.Select(cfg, st, readCodex, probeClaude, now)
-	// Probes get their own budget; Run gives the push a fresh PushTimeout.
-	timeout := push.PushTimeout
-	if p.Claude || p.Codex {
-		timeout = push.ProbeBudget
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// Run bounds the probes (ProbeBudget) and the push (PushTimeout) itself;
+	// this is only the outer cap for both.
+	ctx, cancel := context.WithTimeout(context.Background(), push.ProbeBudget+push.PushTimeout)
 	defer cancel()
 	if err := push.Run(ctx, cfg, st, client, p, why, now); err != nil {
 		return 1 // already logged by push.Run

@@ -469,6 +469,24 @@ func TestRunAskedAloneAppliesDueRule(t *testing.T) {
 	}
 }
 
+// The push after a probe keeps the caller's deadline and cancel (a tick's
+// 2-minute cap): a caller that has given up sends nothing.
+func TestPushAfterProbeHonoursCallerCancel(t *testing.T) {
+	r := setup(t)
+	r.cfg.Codex = store.Hook{Hooked: true}
+	r.cfg.CodexPath = "/codex"
+	_ = store.SaveConfig(r.cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+		cancel() // the caller gives up while the probe runs
+		return contract.Tool{Windows: []contract.Window{{ID: "primary", UsedPercent: 3, ResetsAt: now.Add(time.Hour)}}, ReadAt: now}, nil
+	})
+	_ = push.Run(ctx, r.cfg, r.state(t), r.client, push.Probes{Codex: true}, push.Timer, now)
+	if r.putCount() != 0 {
+		t.Fatalf("pushed after the caller cancelled: %d PUTs", r.putCount())
+	}
+}
+
 func TestSelectAfterRunNotifyRunsTheCodexProbe(t *testing.T) {
 	r := setup(t)
 	r.cfg.Codex = store.Hook{Hooked: true}

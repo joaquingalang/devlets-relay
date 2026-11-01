@@ -65,11 +65,16 @@ func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbo
 	now = now.UTC()
 	asked := p.Claude || p.Codex || p.Asked
 	if p.Claude || p.Codex {
-		_ = Probe(ctx, cfg, p, why, now)
-		// The probes had their own budget; the push gets a fresh one.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), PushTimeout)
-		defer cancel()
+		pctx, pcancel := context.WithTimeout(ctx, ProbeBudget)
+		_ = Probe(pctx, cfg, p, why, now)
+		pcancel()
+	}
+	// The push gets its own PushTimeout (below push.lock's 60 s staleness),
+	// still inside the caller's deadline and cancel.
+	ctx, cancel := context.WithTimeout(ctx, PushTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil // the caller gave up while the probes ran
 	}
 	release, err := acquireLock(now)
 	if errors.Is(err, ErrLocked) {
