@@ -149,7 +149,7 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 			fresh.ClaudeProbeOff = true
 			_ = store.SaveConfig(fresh)
 		}
-		logf("claude probe spent tokens; probes are off until devlets setup or devlets update")
+		logf("claude probe spent tokens; probes are off until devlets update or a new devlets link")
 	}
 	return nil
 }

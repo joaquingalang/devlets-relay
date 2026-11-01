@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,29 +34,30 @@ func oldLink(t *testing.T) {
 	}
 }
 
-func withTerminal(t *testing.T, answers string) {
+// withTerminal makes stdin and stdout count as the terminal for the offer.
+func withTerminal(t *testing.T) {
 	t.Helper()
-	old := promptInput
-	promptInput = func(io.Reader) (io.Reader, func()) { return strings.NewReader(answers), func() {} }
-	t.Cleanup(func() { promptInput = old })
+	old := offerTerminal
+	offerTerminal = func(io.Reader, io.Writer) bool { return true }
+	t.Cleanup(func() { offerTerminal = old })
 }
 
 func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
 	oldLink(t)
-	withTerminal(t, "n\n")
+	withTerminal(t)
 	var out, errb bytes.Buffer
-	if code := runWith([]string{"status"}, strings.NewReader(""), &out, &errb); code != 0 {
+	if code := runWith([]string{"status"}, strings.NewReader("n\n"), &out, &errb); code != 0 {
 		t.Fatalf("exit %d %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), "Turn this on? [Y/n]") {
 		t.Fatalf("not asked:\n%s", out.String())
 	}
-	if cfg := mustLoad(t); !cfg.Background.Declined {
+	if cfg := mustLoad(t); !cfg.Background.Declined || !cfg.Background.Offered {
 		t.Fatal("the no was not remembered")
 	}
 	out.Reset()
-	withTerminal(t, "y\n")
-	runWith([]string{"status"}, strings.NewReader(""), &out, &errb)
+	// the second run answers n as well, so nothing real could be set up
+	runWith([]string{"status"}, strings.NewReader("n\n"), &out, &errb)
 	if strings.Contains(out.String(), "Turn this on?") {
 		t.Fatalf("asked twice:\n%s", out.String())
 	}
@@ -64,9 +66,9 @@ func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
 func TestOfferRunsAtVersionAndHelpToo(t *testing.T) {
 	for _, cmd := range []string{"--version", "help"} {
 		oldLink(t)
-		withTerminal(t, "n\n")
+		withTerminal(t)
 		var out, errb bytes.Buffer
-		runWith([]string{cmd}, strings.NewReader(""), &out, &errb)
+		runWith([]string{cmd}, strings.NewReader("n\n"), &out, &errb)
 		if !strings.Contains(out.String(), "Turn this on? [Y/n]") || !mustLoad(t).Background.Declined {
 			t.Errorf("%s: %s", cmd, out.String())
 		}
@@ -74,11 +76,26 @@ func TestOfferRunsAtVersionAndHelpToo(t *testing.T) {
 }
 
 func TestOfferNeverWithoutTerminal(t *testing.T) {
-	oldLink(t) // TestMain leaves promptInput with no terminal
+	oldLink(t) // the default offerTerminal: stdout here is a buffer
 	var out, errb bytes.Buffer
 	runWith([]string{"status"}, strings.NewReader("y\n"), &out, &errb)
 	if strings.Contains(out.String(), "Turn this on?") || mustLoad(t).Background.Declined {
 		t.Fatalf("asked without a terminal:\n%s", out.String())
+	}
+}
+
+func TestOfferNotIntoCapturedOutput(t *testing.T) {
+	if offerTerminal(os.Stdin, &bytes.Buffer{}) {
+		t.Fatal("a buffer is not a terminal")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if offerTerminal(os.Stdin, w) || offerTerminal(r, os.Stdout) {
+		t.Fatal("a pipe is not a terminal")
 	}
 }
 

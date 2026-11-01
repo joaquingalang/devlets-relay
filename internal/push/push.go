@@ -187,8 +187,8 @@ func unlink(started *store.Config, now time.Time, canSave bool) {
 		return
 	}
 	failed := false
-	if RemoveBackground != nil && (cfg.Background.Timer || cfg.Background.StopHook) {
-		if RemoveBackground(cfg) != nil {
+	if cfg.Background.Timer || cfg.Background.StopHook {
+		if RemoveBackground == nil || RemoveBackground(cfg) != nil {
 			failed = true
 			logf("could not turn off the background checks")
 		}

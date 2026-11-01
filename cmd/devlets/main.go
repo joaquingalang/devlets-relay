@@ -180,15 +180,25 @@ func offerBackground(stdin io.Reader, stdout, stderr io.Writer) {
 	if err != nil || !link.NeedsOffer(cfg) {
 		return
 	}
-	in, closeIn := promptInput(stdin)
-	defer closeIn()
-	if in == nil {
+	if !offerTerminal(stdin, stdout) {
 		return
 	}
 	link.Version = version
 	update.Current = version
 	wirePush(stderr)
-	link.OfferBackground(bufio.NewReader(in), stdout, link.Options{Terminal: true}, cfg)
+	link.OfferBackground(bufio.NewReader(stdin), stdout, link.Options{Terminal: true}, cfg)
+}
+
+// offerTerminal says whether the offer may ask: stdin and stdout must both be
+// the terminal itself. Not the /dev/tty fallback of `devlets link`, so a
+// captured `v=$(devlets --version)` or a pipe never gets a question.
+var offerTerminal = func(stdin io.Reader, stdout io.Writer) bool {
+	in, ok := stdin.(*os.File)
+	if !ok || !isTerminal(in) {
+		return false
+	}
+	o, ok := stdout.(*os.File)
+	return ok && isTerminal(o)
 }
 
 // runSetup is `devlets setup [--yes]`.
@@ -245,6 +255,7 @@ func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	in, closeIn := promptInput(stdin)
 	defer closeIn()
 	opts.Terminal = in != nil
+	wirePush(io.Discard) // a 404 during the first check still unlinks; no noise
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := link.Run(ctx, in, stdout, opts); err != nil {
@@ -307,6 +318,7 @@ func runTick(stderr io.Writer) int {
 		return 1
 	}
 	wirePush(stderr)
+	ignoreTerm() // a 404 removes this very job; let the unlink finish
 	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
 	ctx, cancel := context.WithTimeout(context.Background(), tick.Timeout)
 	defer cancel()

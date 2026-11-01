@@ -73,8 +73,20 @@ func TestDarwinInstallRemove(t *testing.T) {
 	}
 
 	*calls = nil
+	plistGoneAtBootout := false
+	prev := Run
+	Run = func(name string, args ...string) ([]byte, error) {
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			plistGoneAtBootout = true
+		}
+		return prev(name, args...)
+	}
 	if err := Remove(); err != nil {
 		t.Fatal(err)
+	}
+	Run = prev
+	if !plistGoneAtBootout {
+		t.Error("the plist must be deleted before bootout")
 	}
 	want = []call{{"launchctl", []string{"bootout", uid + "/dev.joaquingalang.devlets.relay"}}}
 	if !reflect.DeepEqual(*calls, want) {

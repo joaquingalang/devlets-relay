@@ -48,9 +48,12 @@ type Config struct {
 
 // Background records which background checks are on and what setup created.
 type Background struct {
-	Timer        bool `json:"timer"`
-	StopHook     bool `json:"stopHook"`
-	Declined     bool `json:"declined,omitempty"`
+	Timer    bool `json:"timer"`
+	StopHook bool `json:"stopHook"`
+	Declined bool `json:"declined,omitempty"`
+	// Offered is set once the user has answered the question (yes or no), so
+	// it is asked only once even when a yes turned nothing on.
+	Offered      bool `json:"offered,omitempty"`
 	CreatedHooks bool `json:"createdHooks,omitempty"`
 	CreatedStop  bool `json:"createdStop,omitempty"`
 }

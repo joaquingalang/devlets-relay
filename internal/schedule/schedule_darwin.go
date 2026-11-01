@@ -81,11 +81,13 @@ func Remove() error {
 	if err != nil {
 		return err
 	}
-	// "Not found" (or any bootout failure) is fine: the file removal is what matters.
-	_, _ = Run("launchctl", "bootout", domain()+"/"+label)
+	// The file goes first: a tick that removes its own job is killed by the
+	// bootout, and the plist must already be gone by then.
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	// "Not found" (or any bootout failure) is fine: the file removal is what matters.
+	_, _ = Run("launchctl", "bootout", domain()+"/"+label)
 	return nil
 }
 

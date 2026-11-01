@@ -348,18 +348,12 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 		reading.Tools["codex"] = *codexTool
 	}
 	st := &store.State{Reading: reading}
-	if plain, err := json.Marshal(reading); err == nil {
-		if env, err := crypto.Seal(key, boxID, crypto.Version, plain); err == nil {
-			if err := client.Put(ctx, boxID, writeToken, env); err != nil {
-				fmt.Fprintln(out, "Could not send the first reading. It goes out with the next one.")
-			} else {
-				st.LastPush = store.Pushed{At: now, Reading: reading}
-			}
-		}
-	}
 	_ = store.SaveState(st)
 
-	// the background checks, once the hooks are saved and the first reading is out
+	// The background checks come first, once the hooks are saved: their first
+	// check sends the one reading, with both tools. Two PUTs seconds apart
+	// would hit the server's one-a-minute limit.
+	cfg.Background.Offered = true
 	if wantBackground {
 		if err := background.Setup(ctx, out, cfg, exe, client); err != nil {
 			fmt.Fprintln(out, err)
@@ -367,6 +361,26 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	} else {
 		cfg.Background.Declined = true
 		_ = store.SaveConfig(cfg)
+	}
+	if cur, err := store.LoadState(); err == nil {
+		st = cur
+	}
+	if st.LastPush.At.IsZero() {
+		// nothing sent it (no background, or it failed or had nothing to send)
+		if len(st.Reading.Tools) > 0 {
+			reading.Tools = st.Reading.Tools
+		}
+		if plain, err := json.Marshal(reading); err == nil {
+			if env, err := crypto.Seal(key, boxID, crypto.Version, plain); err == nil {
+				if err := client.Put(ctx, boxID, writeToken, env); err != nil {
+					fmt.Fprintln(out, "Could not send the first reading. It goes out with the next one.")
+				} else {
+					st.LastPush = store.Pushed{At: now, Reading: reading}
+				}
+			}
+		}
+		st.Reading = reading
+		_ = store.SaveState(st)
 	}
 
 	// 5. the code, then wait for the phone
@@ -607,7 +621,7 @@ func askBackground(r *bufio.Reader, out io.Writer, opts Options) bool {
 // NeedsOffer says whether an existing link should be offered the background
 // checks: it has neither, and the user has not said no.
 func NeedsOffer(cfg *store.Config) bool {
-	return cfg != nil && !cfg.Background.Timer && !cfg.Background.StopHook && !cfg.Background.Declined
+	return cfg != nil && !cfg.Background.Timer && !cfg.Background.StopHook && !cfg.Background.Declined && !cfg.Background.Offered
 }
 
 // OfferBackground is the one-time "turn this on?" for a link made before the
@@ -619,6 +633,7 @@ func OfferBackground(r *bufio.Reader, out io.Writer, opts Options, cfg *store.Co
 		return false
 	}
 	opts.Yes = false
+	cfg.Background.Offered = true
 	if !askBackground(r, out, opts) {
 		cfg.Background.Declined = true
 		_ = store.SaveConfig(cfg)
@@ -661,9 +676,15 @@ func Setup(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		in = strings.NewReader("")
 	}
 	if !askBackground(bufio.NewReader(in), out, opts) {
+		if NeedsOffer(cfg) {
+			cfg.Background.Offered = true
+			cfg.Background.Declined = true
+			_ = store.SaveConfig(cfg)
+		}
 		fmt.Fprintln(out, "Cancelled. Nothing changed.")
 		return nil
 	}
+	cfg.Background.Offered = true
 	if !runSetup(ctx, out, opts, cfg) {
 		return ErrReported
 	}

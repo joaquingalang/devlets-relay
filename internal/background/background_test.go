@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -213,5 +214,24 @@ func TestRemoveFailureKeepsFlags(t *testing.T) {
 	}
 	if f.unhooks != 1 {
 		t.Error("the hook must still be removed")
+	}
+}
+
+func TestSetupFailedSaveTakesTheTimerBack(t *testing.T) {
+	f := use(t)
+	cfg := linked(t)
+	// make the second save (after the timer) fail: config.json becomes a directory
+	installTimer = func(string) error {
+		f.installs++
+		p := filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "config.json")
+		_ = os.Remove(p)
+		return os.MkdirAll(filepath.Join(p, "x"), 0o700)
+	}
+	err := Setup(context.Background(), &bytes.Buffer{}, cfg, "/x/devlets", nil)
+	if err == nil {
+		t.Fatal("want the save error")
+	}
+	if f.removes != 1 || cfg.Background.Timer {
+		t.Errorf("removes %d, timer flag %v", f.removes, cfg.Background.Timer)
 	}
 }

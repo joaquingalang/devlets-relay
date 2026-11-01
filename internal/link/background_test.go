@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joaquingalang/devlets-relay/internal/schedule"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 )
 
@@ -66,6 +67,16 @@ func TestLinkAsksTheBackgroundQuestionAndSetsItUp(t *testing.T) {
 	}
 	if len(e.schedCalls()) == 0 {
 		t.Error("the scheduler was never asked to install")
+	}
+	if !strings.Contains(s, "Checking your limits once…") {
+		t.Errorf("no note before the first check:\n%s", s)
+	}
+	// RB3: one reading, sent by the first check, not two seconds apart
+	if n := len(e.puts()); n != 1 {
+		t.Fatalf("want exactly one PUT, got %d", n)
+	}
+	if st, _ := store.LoadState(); st.LastPush.At.IsZero() {
+		t.Error("that PUT must be recorded as the last push")
 	}
 }
 
@@ -149,7 +160,7 @@ func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
 	linkWith(t, e, "y\ny\nn\n")
 	// an older link: no answer recorded yet
 	cfg, _ := store.LoadConfig()
-	cfg.Background.Declined = false
+	cfg.Background.Declined, cfg.Background.Offered = false, false
 	_ = store.SaveConfig(cfg)
 
 	var out bytes.Buffer
@@ -173,7 +184,7 @@ func TestOfferYesSetsItUp(t *testing.T) {
 	e := setup(t)
 	linkWith(t, e, "y\ny\nn\n")
 	cfg, _ := store.LoadConfig()
-	cfg.Background.Declined = false
+	cfg.Background.Declined, cfg.Background.Offered = false, false
 	_ = store.SaveConfig(cfg)
 	var out bytes.Buffer
 	if !OfferBackground(bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg) {
@@ -189,7 +200,7 @@ func TestOfferNeverWithoutTerminal(t *testing.T) {
 	e := setup(t)
 	linkWith(t, e, "y\ny\nn\n")
 	cfg, _ := store.LoadConfig()
-	cfg.Background.Declined = false
+	cfg.Background.Declined, cfg.Background.Offered = false, false
 	_ = store.SaveConfig(cfg)
 	opts := e.opts(false)
 	opts.Terminal = false
@@ -218,6 +229,42 @@ func TestSetupCommand(t *testing.T) {
 	}
 	cfg, _ := store.LoadConfig()
 	if !cfg.Background.Timer || !cfg.Background.StopHook || cfg.Background.Declined {
+		t.Errorf("%+v", cfg.Background)
+	}
+}
+
+func TestOfferYesThatTurnsNothingOnIsStillOnlyAskedOnce(t *testing.T) {
+	e := setup(t)
+	linkWith(t, e, "y\ny\nn\n")
+	cfg, _ := store.LoadConfig()
+	cfg.Background.Declined, cfg.Background.Offered = false, false
+	cfg.Claude = store.Hook{} // Codex only
+	_ = store.SaveConfig(cfg)
+	schedule.Run = func(string, ...string) ([]byte, error) { return nil, schedule.ErrUnavailable }
+	schedule.RunInput = func([]byte, string, ...string) ([]byte, error) { return nil, schedule.ErrUnavailable }
+	var out bytes.Buffer
+	OfferBackground(bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg)
+	cfg, _ = store.LoadConfig()
+	if !cfg.Background.Offered {
+		t.Fatalf("a yes must be remembered as asked: %+v", cfg.Background)
+	}
+	if NeedsOffer(cfg) {
+		t.Error("would ask again")
+	}
+}
+
+func TestSetupNoIsRemembered(t *testing.T) {
+	e := setup(t)
+	linkWith(t, e, "y\ny\nn\n")
+	cfg, _ := store.LoadConfig()
+	cfg.Background.Declined, cfg.Background.Offered = false, false
+	_ = store.SaveConfig(cfg)
+	var out bytes.Buffer
+	if err := Setup(context.Background(), strings.NewReader("n\n"), &out, e.opts(false)); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = store.LoadConfig()
+	if !cfg.Background.Declined || !cfg.Background.Offered || NeedsOffer(cfg) {
 		t.Errorf("%+v", cfg.Background)
 	}
 }

@@ -582,3 +582,15 @@ func TestPush404KeepsConfigWhenBackgroundRemovalFails(t *testing.T) {
 		t.Fatalf("config must stay with the flag: %v %+v", err, cfg)
 	}
 }
+
+func TestPush404KeepsConfigWhenBackgroundRemovalIsNotWired(t *testing.T) {
+	r := setup(t)
+	r.cfg.Background = store.Background{StopHook: true}
+	st := r.state(t)
+	push.RemoveBackground = nil
+	r.srv.DeleteBox(r.cfg.BoxID)
+	_ = push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now)
+	if cfg, err := store.LoadConfig(); err != nil || !cfg.Background.StopHook {
+		t.Fatalf("config must stay: %v %+v", err, cfg)
+	}
+}

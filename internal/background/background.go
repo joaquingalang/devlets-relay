@@ -96,6 +96,9 @@ func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, cl
 			cfg.Background.Timer = true
 			cfg.Background.Declined = false
 			if err := store.SaveConfig(cfg); err != nil {
+				// the flag would be lost: take the timer away again now
+				_ = removeTimer()
+				cfg.Background.Timer = false
 				return fmt.Errorf("could not save the background settings: %w", err)
 			}
 		case errors.Is(err, schedule.ErrUnavailable):
@@ -125,6 +128,7 @@ func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, cl
 	}
 
 	if cfg.Background.Timer || cfg.Background.StopHook {
+		fmt.Fprintln(out, "Checking your limits once…")
 		_ = runTick(ctx, cfg, client, push.Force, time.Now())
 	}
 	return nil
