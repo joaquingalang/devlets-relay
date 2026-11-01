@@ -31,6 +31,7 @@ Commands:
   unlink        Remove the link and the hooks
   update        Install the latest version
   claude-statusline   (used by Claude Code)
+  claude-stop         (used by Claude Code)
   codex-notify        (used by Codex)
 
 Flags:
@@ -41,6 +42,7 @@ Flags:
 var (
 	runStatusLine = claude.RunStatusLine
 	runNotify     = codex.RunNotify
+	startDetached = push.StartDetached
 )
 
 func main() {
@@ -75,6 +77,12 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		cfg, _ := store.LoadConfig()
 		claude.StartPush = push.StartDetached
 		_ = runStatusLine(stdin, stdout, cfg, time.Now())
+		return 0
+	case "claude-stop":
+		// Never fails and prints nothing: Claude Code runs this after every turn.
+		defer func() { _ = recover() }()
+		_, _ = io.Copy(io.Discard, stdin)
+		_ = startDetached("push", "--probe-claude")
 		return 0
 	case "codex-notify":
 		// Never fails and prints nothing: Codex runs this after every turn.

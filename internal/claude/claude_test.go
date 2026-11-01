@@ -444,3 +444,107 @@ func TestStatusLineSeenAtThrottled(t *testing.T) {
 		t.Fatalf("not written after a minute: %+v", st.ClaudeCheck)
 	}
 }
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// stopJSON is the JSON string HookStop writes for the Stop command.
+func stopJSON(bin string) string {
+	b, _ := json.Marshal(shellPath(bin) + " claude-stop")
+	return string(b)
+}
+
+func TestHookStopFreshAndUndo(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "devlets")
+	p := tempSettings(t)
+	orig := `{"theme":"dark"}`
+	os.WriteFile(p, []byte(orig), 0o644)
+	created, err := HookStop(bin, StopCreated{})
+	if err != nil || !created.Hooks || !created.Stop {
+		t.Fatalf("%+v %v", created, err)
+	}
+	got := readFile(t, p)
+	if !strings.Contains(got, `"command":`+stopJSON(bin)) || !strings.Contains(got, `"async":true`) || !strings.Contains(got, `"theme":"dark"`) {
+		t.Fatalf("hooked: %s", got)
+	}
+	if err := UnhookStop(created); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, p); got != orig {
+		t.Fatalf("not restored: %q", got)
+	}
+}
+
+func TestHookStopKeepsUserHooks(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "devlets")
+	p := tempSettings(t)
+	for name, orig := range map[string]string{
+		"compact": `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"a"}]}],"Stop":[{"hooks":[{"type":"command","command":"b"}]}]},"x":1}`,
+		"pretty":  "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [{\"type\": \"command\", \"command\": \"b\"}]\n      }\n    ]\n  },\n  \"x\": 1\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			os.WriteFile(p, []byte(orig), 0o644)
+			created, err := HookStop(bin, StopCreated{})
+			if err != nil || created.Hooks || created.Stop {
+				t.Fatalf("%+v %v", created, err)
+			}
+			got := readFile(t, p)
+			if strings.Index(got, `"command":"b"`)+strings.Index(got, `"command": "b"`) < 0 || strings.Index(got, "claude-stop") < strings.Index(got, `"b"`) {
+				t.Fatalf("ours not after theirs: %s", got)
+			}
+			if err := UnhookStop(created); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, p); got != orig {
+				t.Fatalf("not restored:\nwant %q\ngot  %q", orig, got)
+			}
+		})
+	}
+}
+
+func TestHookStopAdoptsExisting(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "devlets")
+	p := tempSettings(t)
+	orig := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/place/devlets claude-stop","async":true}]}]}}`
+	os.WriteFile(p, []byte(orig), 0o644)
+	carried := StopCreated{Hooks: true, Stop: true}
+	created, err := HookStop(bin, carried)
+	if err != nil || created != carried {
+		t.Fatalf("%+v %v", created, err)
+	}
+	got := readFile(t, p)
+	if strings.Count(got, "claude-stop") != 1 || strings.Contains(got, "/old/place") || !strings.Contains(got, stopJSON(bin)) {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestUnhookStopUserChanged(t *testing.T) {
+	p := tempSettings(t)
+	orig := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`
+	os.WriteFile(p, []byte(orig), 0o644)
+	err := UnhookStop(StopCreated{Hooks: true, Stop: true})
+	if !errors.Is(err, ErrStopChanged) || err.Error() != "Claude Code's Stop hook was changed after linking; left as it is" {
+		t.Fatalf("err %v", err)
+	}
+	if got := readFile(t, p); got != orig {
+		t.Fatalf("touched: %s", got)
+	}
+}
+
+func TestHookStopQuotesPath(t *testing.T) {
+	spaced := filepath.Join(t.TempDir(), "my tools", "devlets")
+	p := tempSettings(t)
+	os.WriteFile(p, []byte("{}"), 0o644)
+	if _, err := HookStop(spaced, StopCreated{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, p); !strings.Contains(got, `\"`+filepath.ToSlash(spaced)+`\" claude-stop`) {
+		t.Fatalf("got %s", got)
+	}
+}

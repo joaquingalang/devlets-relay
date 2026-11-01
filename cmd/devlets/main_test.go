@@ -169,3 +169,19 @@ func TestUsageHidesInternalPush(t *testing.T) {
 		t.Fatalf("usage lists the internal push command:\n%s", out.String())
 	}
 }
+
+func TestClaudeStopCommandIsQuiet(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", filepath.Join(t.TempDir(), "d"))
+	old := startDetached
+	t.Cleanup(func() { startDetached = old })
+	var got [][]string
+	startDetached = func(args ...string) error { got = append(got, args); return nil }
+	var out, errb bytes.Buffer
+	code := runWith([]string{"claude-stop"}, strings.NewReader(`{"session_id":"x"}`), &out, &errb)
+	if code != 0 || out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errb.String())
+	}
+	if len(got) != 1 || strings.Join(got[0], " ") != "push --probe-claude" {
+		t.Fatalf("started %v", got)
+	}
+}
