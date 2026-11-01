@@ -21,10 +21,22 @@ var ErrUnavailable = errors.New("no scheduler")
 // Run runs a command hidden with a 30 s timeout and returns its combined
 // output. Tests replace it so they never touch the real scheduler.
 var Run = func(name string, args ...string) ([]byte, error) {
+	return runWith(nil, name, args...)
+}
+
+// RunInput is Run with input piped to the command's stdin (`crontab -`).
+var RunInput = func(input []byte, name string, args ...string) ([]byte, error) {
+	return runWith(input, name, args...)
+}
+
+func runWith(input []byte, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	proc.Prepare(cmd)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
