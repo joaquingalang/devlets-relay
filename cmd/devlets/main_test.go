@@ -185,3 +185,68 @@ func TestClaudeStopCommandIsQuiet(t *testing.T) {
 		t.Fatalf("started %v", got)
 	}
 }
+
+func TestTickNotLinkedIsSilent(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", filepath.Join(t.TempDir(), "d"))
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick"}, &out, &errb); code != 0 {
+		t.Fatalf("code %d: %s", code, errb.String())
+	}
+	if out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("output %q %q", out.String(), errb.String())
+	}
+}
+
+func TestTick404Unlinks(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", filepath.Join(t.TempDir(), "d"))
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("DEVLETS_API", "")
+	push.UnhookClaude = nil
+	srv := mailboxtest.New()
+	defer srv.Close()
+	key, _ := crypto.NewKey()
+	client := &mailbox.Client{Base: srv.URL, Version: "test"}
+	id, wt, err := client.Create(context.Background(), crypto.TokenHash(crypto.ReadToken(key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json")
+	before := []byte("{\n  \"model\": \"x\",\n  \"statusLine\": {\"type\": \"command\", \"command\": \"old\"}\n}\n")
+	if err := os.WriteFile(settings, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := claude.Hook("/opt/devlets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prevStr *string
+	if prev != nil {
+		s := string(prev)
+		prevStr = &s
+	}
+	cfg := &store.Config{APIBase: srv.URL, BoxID: id, WriteToken: wt, Key: crypto.B64(key), Computer: "PC",
+		Claude: store.Hook{Hooked: true, Previous: prevStr}}
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	st := &store.State{Reading: contract.Reading{V: 1, Tools: map[string]contract.Tool{"claude": {Windows: []contract.Window{{ID: "5h"}}}}}}
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	srv.DeleteBox(id)
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick"}, &out, &errb); code != 0 {
+		t.Fatalf("code %d: %s", code, errb.String())
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout %q", out.String())
+	}
+	if b, _ := os.ReadFile(settings); !bytes.Equal(b, before) {
+		t.Fatalf("settings not restored: %q", b)
+	}
+	if _, err := store.LoadConfig(); !errors.Is(err, store.ErrNotLinked) {
+		t.Fatalf("want ErrNotLinked, got %v", err)
+	}
+}

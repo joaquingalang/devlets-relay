@@ -399,3 +399,20 @@ func Notice(out io.Writer, now time.Time) {
 		fmt.Fprintln(out, "A newer version is available: devlets update")
 	}
 }
+
+// LatestPinned returns the version getdevlets.com pins as the latest release,
+// read from ManifestURL with the same client and host check Apply uses.
+func LatestPinned(ctx context.Context) (string, error) {
+	data, err := get(ctx, ManifestURL, 64<<10)
+	if err != nil {
+		return "", err
+	}
+	var man manifest
+	if err := json.Unmarshal(data, &man); err != nil {
+		return "", errors.New("the release manifest is not valid")
+	}
+	if man.Version == "" {
+		return "", errors.New("the release manifest has no version")
+	}
+	return man.Version, nil
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/mailbox"
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/tick"
 	"github.com/joaquingalang/devlets-relay/internal/update"
 )
 
@@ -33,6 +34,7 @@ Commands:
   claude-statusline   (used by Claude Code)
   claude-stop         (used by Claude Code)
   codex-notify        (used by Codex)
+  tick               (used by the background check)
 
 Flags:
   --version     Print the version
@@ -95,6 +97,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "push":
 		return runPush(args[1:], stderr)
+	case "tick":
+		return runTick(stderr)
 	case "link":
 		return runLink(args[1:], stdin, stdout, stderr)
 	case "update":
@@ -196,6 +200,44 @@ func apiBase(cfg *store.Config) string {
 	return defaultAPI
 }
 
+// wirePush points push's diagnostics at w and gives it the Claude unhook.
+func wirePush(w io.Writer) {
+	push.Log = w
+	push.UnhookClaude = func(previous *string) error {
+		var prev json.RawMessage
+		if previous != nil {
+			prev = json.RawMessage(*previous)
+		}
+		err := claude.Unhook(prev)
+		if errors.Is(err, claude.ErrUserChanged) {
+			fmt.Fprintln(w, "Claude Code status line was changed by the user; left as it is")
+			return nil
+		}
+		return err
+	}
+}
+
+// runTick is `devlets tick`, run by the OS timer every 15 minutes. It prints
+// nothing to stdout, never prompts, and logs to push.log through stderr.
+func runTick(stderr io.Writer) int {
+	cfg, err := store.LoadConfig()
+	if errors.Is(err, store.ErrNotLinked) {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "devlets tick: cannot read config")
+		return 1
+	}
+	wirePush(stderr)
+	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
+	ctx, cancel := context.WithTimeout(context.Background(), tick.Timeout)
+	defer cancel()
+	if err := tick.Run(ctx, cfg, client, push.Timer, time.Now()); err != nil {
+		return 1 // already logged by push.Run
+	}
+	return 0
+}
+
 // runPush is `devlets push [--read-codex] [--probe-claude]`. It prints nothing
 // to stdout; its stderr is push.log when it was started detached. Each flag
 // asks for a probe, which happens only when push.ShouldProbe agrees.
@@ -225,19 +267,7 @@ func runPush(args []string, stderr io.Writer) int {
 	if err != nil {
 		st = &store.State{} // unreadable: read as empty; push.Run heals it with a real reading
 	}
-	push.Log = stderr
-	push.UnhookClaude = func(previous *string) error {
-		var prev json.RawMessage
-		if previous != nil {
-			prev = json.RawMessage(*previous)
-		}
-		err := claude.Unhook(prev)
-		if errors.Is(err, claude.ErrUserChanged) {
-			fmt.Fprintln(stderr, "Claude Code status line was changed by the user; left as it is")
-			return nil
-		}
-		return err
-	}
+	wirePush(stderr)
 	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
 	now := time.Now()
 	p, why := push.Select(cfg, st, readCodex, probeClaude, now)
