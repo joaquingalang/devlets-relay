@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -146,5 +147,67 @@ func TestRemoveDespiteHeldPushLog(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(d, n)); !os.IsNotExist(err) {
 			t.Errorf("%s left behind", n)
 		}
+	}
+}
+
+func TestNewFieldsRoundTrip(t *testing.T) {
+	useTemp(t)
+	c := &Config{APIBase: "https://x", BoxID: "b", WriteToken: "w", Key: "k", Computer: "pc",
+		ClaudePath: "/bin/claude", CodexPath: "/bin/codex", ProbeEnv: []string{"A=1", "B=2"}, ClaudeProbeOff: true,
+		Background: Background{Timer: true, StopHook: true, Declined: true, CreatedHooks: true, CreatedStop: true}}
+	if err := SaveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	gc, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c, gc) {
+		t.Fatalf("config differs: %+v vs %+v", gc, c)
+	}
+
+	at := time.Date(2026, 11, 1, 10, 0, 0, 0, time.FixedZone("x", 8*3600))
+	s := &State{ClaudeAttemptAt: at, ClaudeCheck: Check{SeenAt: at, Same: 2, Probes: 5},
+		CodexCheck: Check{SeenAt: at, Probes: 1}, LastTickAt: at, LatestVersion: "0.3.0", LatestCheckedAt: at}
+	if err := SaveState(s); err != nil {
+		t.Fatal(err)
+	}
+	gs, err := LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tm := range map[string]time.Time{"ClaudeAttemptAt": gs.ClaudeAttemptAt, "ClaudeCheck.SeenAt": gs.ClaudeCheck.SeenAt,
+		"CodexCheck.SeenAt": gs.CodexCheck.SeenAt, "LastTickAt": gs.LastTickAt, "LatestCheckedAt": gs.LatestCheckedAt} {
+		if tm.Location() != time.UTC || !tm.Equal(at) {
+			t.Fatalf("%s not UTC/equal: %v", name, tm)
+		}
+	}
+	if gs.ClaudeCheck.Same != 2 || gs.ClaudeCheck.Probes != 5 || gs.CodexCheck.Probes != 1 || gs.LatestVersion != "0.3.0" {
+		t.Fatalf("state differs: %+v", gs)
+	}
+	if gs.Check("claude") != &gs.ClaudeCheck || gs.Check("codex") != &gs.CodexCheck || gs.Check("x") != nil {
+		t.Fatal("Check lookup wrong")
+	}
+}
+
+func TestOldFilesStillLoad(t *testing.T) {
+	d := useTemp(t)
+	cfg := `{"apiBase":"https://x","boxId":"b","writeToken":"w","key":"k","computer":"pc","claude":{"hooked":true},"codex":{"hooked":false}}`
+	st := `{"reading":{},"lastPush":{"at":"2026-10-01T00:00:00Z","reading":{}},"nextAllowed":"0001-01-01T00:00:00Z","codexAttemptAt":"0001-01-01T00:00:00Z","updateCheckedAt":"0001-01-01T00:00:00Z"}`
+	os.WriteFile(filepath.Join(d, "config.json"), []byte(cfg), 0o600)
+	os.WriteFile(filepath.Join(d, "state.json"), []byte(st), 0o600)
+	c, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ClaudePath != "" || c.CodexPath != "" || c.ProbeEnv != nil || c.ClaudeProbeOff || c.Background != (Background{}) || !c.Claude.Hooked {
+		t.Fatalf("config not zero: %+v", c)
+	}
+	s, err := LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.ClaudeAttemptAt.IsZero() || s.ClaudeCheck != (Check{}) || s.CodexCheck != (Check{}) || !s.LastTickAt.IsZero() || s.LatestVersion != "" || !s.LatestCheckedAt.IsZero() {
+		t.Fatalf("state not zero: %+v", s)
 	}
 }

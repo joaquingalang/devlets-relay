@@ -36,6 +36,33 @@ type Config struct {
 	Computer   string `json:"computer"`
 	Claude     Hook   `json:"claude"`
 	Codex      Hook   `json:"codex"`
+	// ClaudePath and CodexPath are absolute paths resolved at link/setup.
+	ClaudePath string `json:"claudePath,omitempty"`
+	CodexPath  string `json:"codexPath,omitempty"`
+	// ProbeEnv is KEY=VALUE pairs saved from the user's shell for the probe.
+	ProbeEnv []string `json:"probeEnv,omitempty"`
+	// ClaudeProbeOff is set when the cost guard tripped.
+	ClaudeProbeOff bool       `json:"claudeProbeOff,omitempty"`
+	Background     Background `json:"background"`
+}
+
+// Background records which background checks are on and what setup created.
+type Background struct {
+	Timer        bool `json:"timer"`
+	StopHook     bool `json:"stopHook"`
+	Declined     bool `json:"declined,omitempty"`
+	CreatedHooks bool `json:"createdHooks,omitempty"`
+	CreatedStop  bool `json:"createdStop,omitempty"`
+}
+
+// Check is one tool's background-check bookkeeping.
+type Check struct {
+	// SeenAt is the last successful read from any source.
+	SeenAt time.Time `json:"seenAt"`
+	// Same counts timer probes in a row that saw no change.
+	Same int `json:"same,omitempty"`
+	// Probes counts probes run since link.
+	Probes int `json:"probes,omitempty"`
 }
 
 // Pushed is what the last successful push sent, and when. The zero value means
@@ -57,6 +84,37 @@ type State struct {
 	PushFailures int `json:"pushFailures,omitempty"`
 	// UpdateCheckedAt is when status last asked GitHub for a newer version.
 	UpdateCheckedAt time.Time `json:"updateCheckedAt"`
+	// ClaudeAttemptAt is when a Claude read was last started.
+	ClaudeAttemptAt time.Time `json:"claudeAttemptAt"`
+	ClaudeCheck     Check     `json:"claudeCheck"`
+	CodexCheck      Check     `json:"codexCheck"`
+	LastTickAt      time.Time `json:"lastTickAt"`
+	LatestVersion   string    `json:"latestVersion,omitempty"`
+	LatestCheckedAt time.Time `json:"latestCheckedAt"`
+}
+
+// Check returns the bookkeeping for "claude" or "codex", else nil.
+func (s *State) Check(tool string) *Check {
+	switch tool {
+	case "claude":
+		return &s.ClaudeCheck
+	case "codex":
+		return &s.CodexCheck
+	}
+	return nil
+}
+
+// utc normalises every stored time to UTC.
+func (s *State) utc() {
+	s.LastPush.At = s.LastPush.At.UTC()
+	s.NextAllowed = s.NextAllowed.UTC()
+	s.CodexAttemptAt = s.CodexAttemptAt.UTC()
+	s.UpdateCheckedAt = s.UpdateCheckedAt.UTC()
+	s.ClaudeAttemptAt = s.ClaudeAttemptAt.UTC()
+	s.ClaudeCheck.SeenAt = s.ClaudeCheck.SeenAt.UTC()
+	s.CodexCheck.SeenAt = s.CodexCheck.SeenAt.UTC()
+	s.LastTickAt = s.LastTickAt.UTC()
+	s.LatestCheckedAt = s.LatestCheckedAt.UTC()
 }
 
 const (
@@ -176,20 +234,14 @@ func LoadState() (*State, error) {
 	if _, err := read(stateFile, &s); err != nil {
 		return nil, err
 	}
-	s.LastPush.At = s.LastPush.At.UTC()
-	s.NextAllowed = s.NextAllowed.UTC()
-	s.CodexAttemptAt = s.CodexAttemptAt.UTC()
-	s.UpdateCheckedAt = s.UpdateCheckedAt.UTC()
+	s.utc()
 	return &s, nil
 }
 
 // SaveState writes state.json with times in UTC.
 func SaveState(s *State) error {
 	c := *s
-	c.LastPush.At = c.LastPush.At.UTC()
-	c.NextAllowed = c.NextAllowed.UTC()
-	c.CodexAttemptAt = c.CodexAttemptAt.UTC()
-	c.UpdateCheckedAt = c.UpdateCheckedAt.UTC()
+	c.utc()
 	return write(stateFile, &c)
 }
 
