@@ -453,7 +453,7 @@ func TestKeyNeverSent(t *testing.T) {
 	st, _ := store.LoadState()
 	client := &mailbox.Client{Base: e.srv.URL, Version: "test"}
 	push.Log = io.Discard
-	if err := push.Run(context.Background(), cfg, st, client, false, time.Now().Add(time.Minute)); err != nil {
+	if err := push.Run(context.Background(), cfg, st, client, push.Probes{}, push.Timer, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := Unlink(context.Background(), io.Discard, Options{API: e.srv.URL}); err != nil {

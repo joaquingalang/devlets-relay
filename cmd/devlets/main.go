@@ -181,6 +181,9 @@ func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // never outlives its lock.
 const pushTimeout = 45 * time.Second
 
+// claudeProbeBudget covers the 60 s Claude probe plus its version check.
+const claudeProbeBudget = 75 * time.Second
+
 const defaultAPI = "https://api.getdevlets.com"
 
 // apiBase is the base saved at link time, else production (BR10). DEVLETS_API
@@ -192,16 +195,21 @@ func apiBase(cfg *store.Config) string {
 	return defaultAPI
 }
 
-// runPush is `devlets push [--read-codex]`. It prints nothing to stdout; its
-// stderr is push.log when it was started detached.
+// runPush is `devlets push [--read-codex] [--probe-claude]`. It prints nothing
+// to stdout; its stderr is push.log when it was started detached. Each flag
+// asks for a probe, which happens only when push.ShouldProbe agrees.
 func runPush(args []string, stderr io.Writer) int {
-	readCodex := false
+	readCodex, probeClaude := false, false
 	for _, a := range args {
-		if a != "--read-codex" {
+		switch a {
+		case "--read-codex":
+			readCodex = true
+		case "--probe-claude":
+			probeClaude = true
+		default:
 			fmt.Fprintf(stderr, "devlets push: unknown flag %q\n", a)
 			return 2
 		}
-		readCodex = true
 	}
 	cfg, err := store.LoadConfig()
 	if errors.Is(err, store.ErrNotLinked) {
@@ -229,10 +237,28 @@ func runPush(args []string, stderr io.Writer) int {
 		}
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
-	defer cancel()
 	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
-	if err := push.Run(ctx, cfg, st, client, readCodex, time.Now()); err != nil {
+	now := time.Now()
+	var p push.Probes
+	why := push.Timer
+	if readCodex && push.ShouldProbe("codex", push.Notify, cfg, st, now) {
+		p.Codex, why = true, push.Notify
+	}
+	if probeClaude && push.ShouldProbe("claude", push.Stop, cfg, st, now) {
+		p.Claude, why = true, push.Stop
+	}
+	// A probe that was asked for but is not allowed now still pushes only
+	// when the due rule says so.
+	p.Due = readCodex || probeClaude
+	// A Claude probe runs before push.lock is taken, so it gets its own budget
+	// on top of the push timeout.
+	timeout := pushTimeout
+	if p.Claude {
+		timeout += claudeProbeBudget
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := push.Run(ctx, cfg, st, client, p, why, now); err != nil {
 		return 1 // already logged by push.Run
 	}
 	return 0

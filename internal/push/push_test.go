@@ -69,7 +69,7 @@ func TestPushSealsAndPuts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
 		t.Fatal(err)
 	}
 	env, code := r.srv.PhoneGet(r.cfg.BoxID, crypto.ReadToken(r.key))
@@ -126,7 +126,7 @@ func TestPush404Unlinks(t *testing.T) {
 	t.Cleanup(func() { push.UnhookClaude = nil })
 
 	r.srv.DeleteBox(r.cfg.BoxID)
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(claudeFile); string(b) != string(claudeBefore) {
@@ -147,7 +147,7 @@ func TestPush404KeepsConfigWhenUnhookFails(t *testing.T) {
 	push.UnhookClaude = func(*string) error { return errors.New("boom") }
 	t.Cleanup(func() { push.UnhookClaude = nil })
 	r.srv.DeleteBox(r.cfg.BoxID)
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.LoadConfig(); err != nil {
@@ -159,7 +159,7 @@ func TestPush429SetsNextAllowed(t *testing.T) {
 	r := setup(t)
 	st := r.state(t)
 	r.srv.ForceRateLimit(90)
-	_ = push.Run(context.Background(), r.cfg, st, r.client, false, now)
+	_ = push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now)
 	saved, _ := store.LoadState()
 	if want := now.Add(90 * time.Second); !saved.NextAllowed.Equal(want) {
 		t.Fatalf("NextAllowed %v want %v", saved.NextAllowed, want)
@@ -175,7 +175,7 @@ func TestPushFailureBacksOffAndDoubles(t *testing.T) {
 	r.srv.ForceStatus(500)
 	at := now
 	for _, want := range []time.Duration{60 * time.Second, 120 * time.Second} {
-		_ = push.Run(context.Background(), r.cfg, st, r.client, false, at)
+		_ = push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, at)
 		saved, _ := store.LoadState()
 		if !saved.NextAllowed.Equal(at.Add(want)) {
 			t.Fatalf("NextAllowed %v want +%v", saved.NextAllowed, want)
@@ -191,7 +191,7 @@ func TestPushKeepsStatusLineWrites(t *testing.T) {
 	newer := *st
 	newer.Reading.Tools = map[string]contract.Tool{"claude": {ReadAt: now, Windows: []contract.Window{{ID: "5h", UsedPercent: 50}}}}
 	_ = store.SaveState(&newer)
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
 		t.Fatal(err)
 	}
 	saved, _ := store.LoadState()
@@ -208,7 +208,7 @@ func TestLockPreventsConcurrentPush(t *testing.T) {
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, time.Now()); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(r.srv.Requests()); n != 1 { // only the box creation in setup
@@ -217,7 +217,7 @@ func TestLockPreventsConcurrentPush(t *testing.T) {
 	// a stale lock is taken over
 	old := time.Now().Add(-2 * time.Minute)
 	_ = os.Chtimes(lock, old, old)
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, time.Now()); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(r.srv.Requests()); n != 2 {
@@ -264,7 +264,7 @@ func TestPartialUnhookSavesRestoredTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.srv.DeleteBox(r.cfg.BoxID)
-	_ = push.Run(context.Background(), r.cfg, st, r.client, false, now)
+	_ = push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now)
 	got, err := store.LoadConfig()
 	if err != nil {
 		t.Fatalf("config must stay: %v", err)
@@ -273,7 +273,7 @@ func TestPartialUnhookSavesRestoredTool(t *testing.T) {
 		t.Fatalf("want claude restored and codex still hooked: %+v %+v", got.Claude, got.Codex)
 	}
 	// retry (past the backoff) must not touch Claude again
-	_ = push.Run(context.Background(), got, st, r.client, false, now.Add(time.Hour))
+	_ = push.Run(context.Background(), got, st, r.client, push.Probes{}, push.Timer, now.Add(time.Hour))
 	if calls != 1 {
 		t.Fatalf("claude unhooked %d times", calls)
 	}
@@ -294,11 +294,10 @@ func TestReadCodexObeysDueRule(t *testing.T) {
 	r.cfg.Codex.Hooked = true
 	st := r.state(t)
 	used := 30.0
-	push.SetRefreshCodex(t, func(_ context.Context, s *store.State) error {
-		s.Reading.Tools["codex"] = contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: used, ResetsAt: now.Add(time.Hour)}}}
-		return nil
+	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+		return contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: used, ResetsAt: now.Add(time.Hour)}}}, nil
 	})
-	if err := push.Run(context.Background(), r.cfg, st, r.client, true, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{Codex: true}, push.Notify, now); err != nil {
 		t.Fatal(err)
 	}
 	if r.putCount() != 1 {
@@ -306,7 +305,7 @@ func TestReadCodexObeysDueRule(t *testing.T) {
 	}
 	// an unchanged Codex reading 6 minutes later is not worth a push (FR10)
 	st, _ = store.LoadState()
-	if err := push.Run(context.Background(), r.cfg, st, r.client, true, now.Add(6*time.Minute)); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{Codex: true}, push.Notify, now.Add(6*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if r.putCount() != 1 {
@@ -315,7 +314,7 @@ func TestReadCodexObeysDueRule(t *testing.T) {
 	// a 2-point move is
 	used = 32
 	st, _ = store.LoadState()
-	if err := push.Run(context.Background(), r.cfg, st, r.client, true, now.Add(7*time.Minute)); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{Codex: true}, push.Notify, now.Add(12*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if r.putCount() != 2 {
@@ -331,7 +330,7 @@ func TestPushOther404IsAFailure(t *testing.T) {
 	push.UnhookClaude = func(*string) error { calls++; return nil }
 	t.Cleanup(func() { push.UnhookClaude = nil })
 	r.srv.ForceStatus(404) // a 404 whose body is not {"error":"not_found"}
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err == nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err == nil {
 		t.Fatal("want an error")
 	}
 	if calls != 0 {
@@ -359,7 +358,7 @@ func TestPushGoneIgnoredAfterRelink(t *testing.T) {
 	push.UnhookClaude = func(*string) error { calls++; return nil }
 	t.Cleanup(func() { push.UnhookClaude = nil })
 	r.srv.DeleteBox(r.cfg.BoxID)
-	_ = push.Run(context.Background(), r.cfg, st, r.client, false, now)
+	_ = push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now)
 	got, err := store.LoadConfig()
 	if err != nil || got.BoxID != "b_newerbox" || calls != 0 {
 		t.Fatalf("acted on a stale 404: cfg=%+v err=%v unhooks=%d", got, err, calls)
@@ -376,14 +375,10 @@ func TestCorruptStateHealsWithCodexReading(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	push.SetRefreshCodex(t, func(_ context.Context, s *store.State) error {
-		if s.Reading.Tools == nil {
-			s.Reading.Tools = map[string]contract.Tool{}
-		}
-		s.Reading.Tools["codex"] = contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: 9, ResetsAt: now.Add(time.Hour)}}}
-		return nil
+	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+		return contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: 9, ResetsAt: now.Add(time.Hour)}}}, nil
 	})
-	if err := push.Run(context.Background(), r.cfg, &store.State{}, r.client, true, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, &store.State{}, r.client, push.Probes{Codex: true}, push.Notify, now); err != nil {
 		t.Fatal(err)
 	}
 	if r.putCount() != 1 {
@@ -402,8 +397,8 @@ func TestCorruptStateWithoutReadingStaysUntouched(t *testing.T) {
 	}
 	bad := filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "state.json")
 	_ = os.WriteFile(bad, []byte("{broken"), 0o600)
-	push.SetRefreshCodex(t, func(context.Context, *store.State) error { return errors.New("no codex") })
-	_ = push.Run(context.Background(), r.cfg, &store.State{}, r.client, true, now)
+	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) { return contract.Tool{}, errors.New("no codex") })
+	_ = push.Run(context.Background(), r.cfg, &store.State{}, r.client, push.Probes{Codex: true}, push.Notify, now)
 	if b, _ := os.ReadFile(bad); string(b) != "{broken" {
 		t.Fatalf("corrupt state replaced without a reading: %q", b)
 	}
@@ -416,7 +411,7 @@ func TestPushStampsRelayVersionNotState(t *testing.T) {
 	r := setup(t)
 	r.cfg.Claude.Hooked = true
 	st := r.state(t)
-	if err := push.Run(context.Background(), r.cfg, st, r.client, false, now); err != nil {
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
 		t.Fatal(err)
 	}
 	env, code := r.srv.PhoneGet(r.cfg.BoxID, crypto.ReadToken(r.key))

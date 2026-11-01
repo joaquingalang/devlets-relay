@@ -26,6 +26,11 @@ var ErrLocked = errors.New("push: another push is running")
 // acquireLock creates push.lock exclusively (O_EXCL, so it works across
 // processes). A lock older than 60 s is taken over.
 func acquireLock(now time.Time) (release func(), err error) {
+	return acquireLockFile(lockName, lockStale, now)
+}
+
+// acquireLockFile is acquireLock for any lock file name and staleness.
+func acquireLockFile(name string, stale time.Duration, now time.Time) (release func(), err error) {
 	dir, err := store.Dir()
 	if err != nil {
 		return nil, err
@@ -33,7 +38,7 @@ func acquireLock(now time.Time) (release func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, lockName)
+	path := filepath.Join(dir, name)
 	for attempt := 0; attempt < 3; attempt++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -49,7 +54,7 @@ func acquireLock(now time.Time) (release func(), err error) {
 		if serr != nil {
 			continue // vanished: try again
 		}
-		if age := now.Sub(fi.ModTime()); age < lockStale && age > -lockStale {
+		if age := now.Sub(fi.ModTime()); age < stale && age > -stale {
 			return nil, ErrLocked
 		}
 		_ = os.Remove(path) // stale

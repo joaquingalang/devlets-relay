@@ -24,11 +24,6 @@ var Log io.Writer = io.Discard
 // sets this variable instead of push importing claude.
 var UnhookClaude func(previous *string) error
 
-// refreshCodex reads Codex's rate limits into st; tests replace it.
-var refreshCodex = func(ctx context.Context, st *store.State) error {
-	return codex.Refresh(ctx, "codex", st)
-}
-
 const (
 	minBackoff = 60 * time.Second
 	maxBackoff = 15 * time.Minute
@@ -62,12 +57,16 @@ func hookedList(cfg *store.Config) []string {
 // Every failure Run returns has already been written to Log; callers only
 // turn it into an exit code.
 //
-// Run reads Codex (when readCodex), encrypts and sends the current reading.
-// It holds push.lock for the whole run and does nothing when another push is
-// running or the server asked us to wait. A 404 means the box is gone: both
-// tools are unhooked and the local files removed (BR12).
-func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbox.Client, readCodex bool, now time.Time) error {
+// Run first probes the tools in p (outside push.lock), then encrypts and sends
+// the current reading. It holds push.lock only for the push and does nothing
+// when another push is running or the server asked us to wait. A 404 means the
+// box is gone: both tools are unhooked and the local files removed (BR12).
+func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbox.Client, p Probes, why Trigger, now time.Time) error {
 	now = now.UTC()
+	asked := p.Claude || p.Codex || p.Due
+	if p.Claude || p.Codex {
+		_ = Probe(ctx, cfg, p, why, now)
+	}
 	release, err := acquireLock(now)
 	if errors.Is(err, ErrLocked) {
 		return nil
@@ -78,36 +77,13 @@ func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbo
 	}
 	defer release()
 
-	var codexTool *contract.Tool
-	if readCodex {
-		if err := refreshCodex(ctx, st); err != nil {
-			logf("codex read failed")
-		} else {
-			t := st.Reading.Tools["codex"]
-			codexTool = &t
-		}
-	}
-	// The status line may have written state meanwhile: reload it, fold in the
-	// fresh Codex read, and honour the newest NextAllowed. An unreadable
-	// state.json is read as empty and replaced only once there is a real
-	// reading to save (the status line heals it the same way), so a corrupt
-	// file never blocks a Codex-only user and is never replaced by nothing.
+	// The status line or a probe may have written state meanwhile: reload it
+	// and honour the newest NextAllowed. An unreadable state.json is read as
+	// empty and is never replaced by nothing.
 	cur, lerr := store.LoadState()
 	canSave := lerr == nil && cur != nil
 	if !canSave {
 		cur = &store.State{}
-		if codexTool != nil {
-			canSave = true
-		}
-	}
-	if codexTool != nil {
-		if cur.Reading.Tools == nil {
-			cur.Reading.Tools = map[string]contract.Tool{}
-		}
-		cur.Reading.Tools["codex"] = *codexTool
-		if canSave {
-			_ = store.SaveState(cur)
-		}
 	}
 	if now.Before(cur.NextAllowed) {
 		return nil
@@ -117,9 +93,9 @@ func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbo
 		return nil
 	}
 	reading := contract.Reading{V: 1, Computer: cfg.Computer, SentAt: now, Hooked: hookedList(cfg), Tools: cur.Reading.Tools}
-	// The status line starts a push only when one is due; a Codex read starts
+	// The status line starts a push only when one is due; a probe starts
 	// one on a timer, so the due rule (FR10) is applied here.
-	if readCodex && !Due(cur.LastPush, reading, now, cur.NextAllowed) {
+	if asked && !Due(cur.LastPush, reading, now, cur.NextAllowed) {
 		return nil
 	}
 	// Stamp the outgoing reading only: state.json's reading stays unstamped.
