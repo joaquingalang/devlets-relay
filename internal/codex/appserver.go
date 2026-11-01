@@ -15,6 +15,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/joaquingalang/devlets-relay/internal/contract"
+	"github.com/joaquingalang/devlets-relay/internal/proc"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 )
 
@@ -70,7 +71,7 @@ func ReadRateLimits(ctx context.Context, codexPath string) (contract.Tool, error
 
 	cmd := exec.CommandContext(ctx, codexPath, "app-server")
 	cmd.Stderr = nil
-	prepare(cmd)
+	proc.Prepare(cmd)
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
 	cmd.WaitDelay = 500 * time.Millisecond // an npm shim leaves a grandchild holding the pipes
 	stdin, err := cmd.StdinPipe()
@@ -84,7 +85,7 @@ func ReadRateLimits(ctx context.Context, codexPath string) (contract.Tool, error
 	if err := cmd.Start(); err != nil {
 		return contract.Tool{}, errors.New("could not start codex app-server")
 	}
-	stop := contain(cmd)
+	stop := proc.Contain(cmd)
 	defer func() {
 		stop() // kills the whole process tree, shim children included
 		_ = stdin.Close()

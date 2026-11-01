@@ -1,4 +1,4 @@
-package codex
+package proc
 
 import (
 	"os/exec"
@@ -8,19 +8,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// prepare gives the child no console window (the detached push has no console,
+// Prepare gives the child no console window (the detached push has no console,
 // so Windows would otherwise open a visible one for codex.cmd / node).
-func prepare(cmd *exec.Cmd) {
+func Prepare(cmd *exec.Cmd) {
 	const createNoWindow = 0x08000000
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 }
 
-// contain puts the started child in a Job Object that kills everything in it
+// Contain puts the started child in a Job Object that kills everything in it
 // when the handle closes, so the npm .cmd shim's node/codex children cannot
 // outlive us even if the shim exits first. The returned function closes the
 // handle and must run on every exit path. Best effort: on failure it only
 // kills the child.
-func contain(cmd *exec.Cmd) func() {
+func Contain(cmd *exec.Cmd) func() {
 	fallback := func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
