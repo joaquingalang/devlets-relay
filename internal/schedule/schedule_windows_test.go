@@ -137,10 +137,30 @@ func TestRemoveMissingIsOK(t *testing.T) {
 	}
 }
 
+// A failed delete of a task that is still there is a real failure.
 func TestRemoveRealFailure(t *testing.T) {
-	fake(t, func(call) ([]byte, error) { return []byte("ERROR: Access is denied."), errors.New("exit status 1") })
+	fake(t, func(c call) ([]byte, error) {
+		if c.args[0] == "/Query" {
+			return nil, nil // still registered
+		}
+		return []byte("ERROR: Access is denied."), errors.New("exit status 1")
+	})
 	if err := Remove(); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+// schtasks speaks the system language: a missing task on Spanish Windows must
+// still count as removed, found out with /Query rather than the message text.
+func TestRemoveMissingOnLocalisedWindows(t *testing.T) {
+	fake(t, func(c call) ([]byte, error) {
+		if c.args[0] == "/Query" {
+			return []byte("ERROR: El sistema no puede encontrar el archivo especificado."), errors.New("exit status 1")
+		}
+		return []byte("ERROR: El sistema no puede encontrar el archivo especificado."), errors.New("exit status 1")
+	})
+	if err := Remove(); err != nil {
+		t.Fatalf("missing task should be OK, got %v", err)
 	}
 }
 

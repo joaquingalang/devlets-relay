@@ -50,7 +50,11 @@ func escape(s string) string {
 // Install creates (or replaces) the per-user task that runs the windowless
 // devletsw.exe next to exe with `tick` every 15 minutes.
 func Install(exe string) error {
-	w := filepath.Join(filepath.Dir(exe), "devletsw.exe")
+	abs, err := filepath.Abs(exe) // Task Scheduler needs an absolute Command
+	if err != nil {
+		return err
+	}
+	w := filepath.Join(filepath.Dir(abs), "devletsw.exe")
 	if _, err := os.Stat(w); err != nil {
 		return fmt.Errorf("devletsw.exe not found next to %s: %w", exe, err)
 	}
@@ -83,10 +87,10 @@ func Install(exe string) error {
 		out = binary.LittleEndian.AppendUint16(out, c)
 	}
 	file := filepath.Join(dir, "task.xml")
+	defer os.Remove(file) // also after a partial write
 	if err := os.WriteFile(file, out, 0o600); err != nil {
 		return err
 	}
-	defer os.Remove(file)
 	if o, err := Run("schtasks", "/Create", "/XML", file, "/TN", name, "/F"); err != nil {
 		return fmt.Errorf("schtasks /Create: %w: %s", err, strings.TrimSpace(string(o)))
 	}
@@ -105,6 +109,10 @@ func Remove() error {
 	}
 	low := strings.ToLower(string(o))
 	if strings.Contains(low, "cannot find") || strings.Contains(low, "does not exist") {
+		return nil
+	}
+	// schtasks's messages are localised: ask whether the task is still there.
+	if !Installed() {
 		return nil
 	}
 	return fmt.Errorf("schtasks /Delete: %w: %s", err, strings.TrimSpace(string(o)))
