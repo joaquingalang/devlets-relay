@@ -63,9 +63,13 @@ func hookedList(cfg *store.Config) []string {
 // box is gone: both tools are unhooked and the local files removed (BR12).
 func Run(ctx context.Context, cfg *store.Config, st *store.State, client *mailbox.Client, p Probes, why Trigger, now time.Time) error {
 	now = now.UTC()
-	asked := p.Claude || p.Codex || p.Due
+	asked := p.Claude || p.Codex || p.Asked
 	if p.Claude || p.Codex {
 		_ = Probe(ctx, cfg, p, why, now)
+		// The probes had their own budget; the push gets a fresh one.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), PushTimeout)
+		defer cancel()
 	}
 	release, err := acquireLock(now)
 	if errors.Is(err, ErrLocked) {
@@ -208,3 +212,13 @@ func unlink(started *store.Config, now time.Time, canSave bool) {
 		logf("could not remove the local link files")
 	}
 }
+
+const (
+	// PushTimeout must stay below the 60 s push.lock staleness limit, so a
+	// push never outlives its lock. Run gives the push this budget after the
+	// probes, which have their own.
+	PushTimeout = 45 * time.Second
+	// ProbeBudget covers a Claude probe (60 s plus its version check) and a
+	// Codex read.
+	ProbeBudget = 100 * time.Second
+)

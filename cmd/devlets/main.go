@@ -185,13 +185,6 @@ func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// pushTimeout must stay below the 60 s push.lock staleness limit, so a run
-// never outlives its lock.
-const pushTimeout = 45 * time.Second
-
-// claudeProbeBudget covers the 60 s Claude probe plus its version check.
-const claudeProbeBudget = 75 * time.Second
-
 const defaultAPI = "https://api.getdevlets.com"
 
 // apiBase is the base saved at link time, else production (BR10). DEVLETS_API
@@ -247,22 +240,11 @@ func runPush(args []string, stderr io.Writer) int {
 	}
 	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
 	now := time.Now()
-	var p push.Probes
-	why := push.Timer
-	if readCodex && push.ShouldProbe("codex", push.Notify, cfg, st, now) {
-		p.Codex, why = true, push.Notify
-	}
-	if probeClaude && push.ShouldProbe("claude", push.Stop, cfg, st, now) {
-		p.Claude, why = true, push.Stop
-	}
-	// A probe that was asked for but is not allowed now still pushes only
-	// when the due rule says so.
-	p.Due = readCodex || probeClaude
-	// A Claude probe runs before push.lock is taken, so it gets its own budget
-	// on top of the push timeout.
-	timeout := pushTimeout
-	if p.Claude {
-		timeout += claudeProbeBudget
+	p, why := push.Select(cfg, st, readCodex, probeClaude, now)
+	// Probes get their own budget; Run gives the push a fresh PushTimeout.
+	timeout := push.PushTimeout
+	if p.Claude || p.Codex {
+		timeout = push.ProbeBudget
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

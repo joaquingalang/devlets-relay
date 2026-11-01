@@ -212,3 +212,68 @@ func TestCodexEmptyPathFallsBackToName(t *testing.T) {
 		t.Fatalf("path = %q", got)
 	}
 }
+
+func TestCorruptStateKeepsTheGap(t *testing.T) {
+	cfg := probeRig(t)
+	var calls int32
+	setClaude(t, func() (usage.ClaudeResult, error) { atomic.AddInt32(&calls, 1); return usage.ClaudeResult{}, nil })
+	bad := filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "state.json")
+	if err := os.WriteFile(bad, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{t0, t0.Add(time.Minute)} {
+		if err := Probe(context.Background(), cfg, Probes{Claude: true}, Stop, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("probe ran %d times", calls)
+	}
+}
+
+func TestNonTimerProbeResetsSameEvenOnFailure(t *testing.T) {
+	cfg := probeRig(t)
+	setClaude(t, func() (usage.ClaudeResult, error) { return usage.ClaudeResult{}, errors.New("no") })
+	_ = store.SaveState(&store.State{ClaudeCheck: store.Check{Same: 4}})
+	if err := Probe(context.Background(), cfg, Probes{Claude: true}, Stop, t0); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := store.LoadState()
+	if st.ClaudeCheck.Same != 0 {
+		t.Fatalf("Same = %d", st.ClaudeCheck.Same)
+	}
+	// a failed Timer probe leaves it alone
+	_ = store.SaveState(&store.State{ClaudeCheck: store.Check{Same: 4}})
+	if err := Probe(context.Background(), cfg, Probes{Claude: true}, Timer, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = store.LoadState()
+	if st.ClaudeCheck.Same != 4 {
+		t.Fatalf("Same = %d", st.ClaudeCheck.Same)
+	}
+}
+
+func TestMergeKeepsALaterAttempt(t *testing.T) {
+	cfg := probeRig(t)
+	later := t0.Add(2 * time.Minute)
+	setClaude(t, func() (usage.ClaudeResult, error) {
+		st, _ := store.LoadState()
+		st.ClaudeAttemptAt = later // another writer re-stamped meanwhile
+		_ = store.SaveState(st)
+		return usage.ClaudeResult{}, nil
+	})
+	_ = Probe(context.Background(), cfg, Probes{Claude: true}, Stop, t0)
+	st, _ := store.LoadState()
+	if !st.ClaudeAttemptAt.Equal(later) {
+		t.Fatalf("attempt = %v", st.ClaudeAttemptAt)
+	}
+	setClaude(t, func() (usage.ClaudeResult, error) {
+		_ = os.Remove(filepath.Join(os.Getenv("DEVLETS_CONFIG_DIR"), "state.json")) // merge reload finds nothing
+		return usage.ClaudeResult{}, nil
+	})
+	_ = Probe(context.Background(), cfg, Probes{Claude: true}, Stop, t0.Add(time.Hour))
+	st, _ = store.LoadState()
+	if !st.ClaudeAttemptAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("merge lost the attempt: %v", st.ClaudeAttemptAt)
+	}
+}

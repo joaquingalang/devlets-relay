@@ -62,22 +62,28 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 	}
 	defer release()
 
-	// An unreadable state.json is never replaced by an attempt time alone.
+	// An unreadable state.json is replaced by a fresh state holding only this
+	// attempt; when the attempt cannot be saved, the probe does not run, so
+	// the five-minute gap always holds.
 	st, lerr := store.LoadState()
-	canSave := lerr == nil && st != nil
-	if !canSave {
+	if lerr != nil || st == nil {
 		st = &store.State{}
 	}
 	attempt := &st.CodexAttemptAt
 	if tool == "claude" {
 		attempt = &st.ClaudeAttemptAt
 	}
-	if age := now.Sub(*attempt); age < attemptGap && age > -attemptGap {
-		return nil
+	// Codex's notify hook owns its own gap (RunNotify); every other trigger
+	// is held to five minutes here.
+	if why != Notify {
+		if age := now.Sub(*attempt); age < attemptGap && age > -attemptGap {
+			return nil
+		}
 	}
 	*attempt = now
-	if canSave {
-		_ = store.SaveState(st)
+	if store.SaveState(st) != nil {
+		logf("probe: cannot save state; %s probe skipped", tool)
+		return nil
 	}
 
 	var got *contract.Tool
@@ -107,13 +113,21 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 	}
 
 	cur, lerr := store.LoadState()
-	save := lerr == nil && cur != nil
-	if !save {
+	if lerr != nil || cur == nil {
 		cur = &store.State{}
-		save = got != nil
+	}
+	curAttempt := &cur.CodexAttemptAt
+	if tool == "claude" {
+		curAttempt = &cur.ClaudeAttemptAt
+	}
+	if now.After(*curAttempt) {
+		*curAttempt = now
 	}
 	check := cur.Check(tool)
 	check.Probes++
+	if why != Timer {
+		check.Same = 0 // any hook firing returns to 15-minute probing
+	}
 	if got != nil {
 		if cur.Reading.Tools == nil {
 			cur.Reading.Tools = map[string]contract.Tool{}
@@ -127,9 +141,7 @@ func probeTool(ctx context.Context, cfg *store.Config, tool string, why Trigger,
 			check.Same = 0
 		}
 	}
-	if save {
-		_ = store.SaveState(cur)
-	}
+	_ = store.SaveState(cur)
 
 	if spent {
 		cfg.ClaudeProbeOff = true

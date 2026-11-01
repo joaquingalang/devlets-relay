@@ -390,7 +390,7 @@ func TestCorruptStateHealsWithCodexReading(t *testing.T) {
 	}
 }
 
-func TestCorruptStateWithoutReadingStaysUntouched(t *testing.T) {
+func TestCorruptStateIsReplacedByTheAttemptOnly(t *testing.T) {
 	r := setup(t)
 	if err := store.SaveConfig(r.cfg); err != nil {
 		t.Fatal(err)
@@ -399,8 +399,12 @@ func TestCorruptStateWithoutReadingStaysUntouched(t *testing.T) {
 	_ = os.WriteFile(bad, []byte("{broken"), 0o600)
 	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) { return contract.Tool{}, errors.New("no codex") })
 	_ = push.Run(context.Background(), r.cfg, &store.State{}, r.client, push.Probes{Codex: true}, push.Notify, now)
-	if b, _ := os.ReadFile(bad); string(b) != "{broken" {
-		t.Fatalf("corrupt state replaced without a reading: %q", b)
+	st, err := store.LoadState()
+	if err != nil || len(st.Reading.Tools) != 0 || !st.CodexAttemptAt.Equal(now) {
+		t.Fatalf("want a fresh state holding only the attempt: %+v %v", st, err)
+	}
+	if r.putCount() != 0 {
+		t.Fatalf("nothing to send, got %d PUTs", r.putCount())
 	}
 }
 
@@ -435,5 +439,87 @@ func TestPushStampsRelayVersionNotState(t *testing.T) {
 	}
 	if saved.LastPush.Reading.RelayVersion != "0.3.0" {
 		t.Fatalf("lastPush reading = %q", saved.LastPush.Reading.RelayVersion)
+	}
+}
+
+func TestRunAskedAloneAppliesDueRule(t *testing.T) {
+	r := setup(t)
+	r.cfg.Claude.Hooked = true
+	st := r.state(t)
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now); err != nil {
+		t.Fatal(err)
+	}
+	if r.putCount() != 1 {
+		t.Fatalf("first push: %d PUTs", r.putCount())
+	}
+	// a vetoed probe flag, 6 minutes later, with nothing moved: not due
+	st, _ = store.LoadState()
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{Asked: true}, push.Timer, now.Add(6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if r.putCount() != 1 {
+		t.Fatalf("Asked must apply the due rule: %d PUTs", r.putCount())
+	}
+	// without it the push goes out unconditionally
+	if err := push.Run(context.Background(), r.cfg, st, r.client, push.Probes{}, push.Timer, now.Add(7*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if r.putCount() != 2 {
+		t.Fatalf("plain push should send: %d PUTs", r.putCount())
+	}
+}
+
+func TestSelectAfterRunNotifyRunsTheCodexProbe(t *testing.T) {
+	r := setup(t)
+	r.cfg.Codex = store.Hook{Hooked: true}
+	r.cfg.CodexPath = "/codex"
+	_ = store.SaveConfig(r.cfg)
+	var started [][]string
+	old := codex.StartPush
+	codex.StartPush = func(args ...string) error { started = append(started, args); return nil }
+	t.Cleanup(func() { codex.StartPush = old })
+	payload := `{"type":"agent-turn-complete"}`
+	if err := codex.RunNotify([]string{payload}, r.cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 1 {
+		t.Fatalf("notify did not start a push: %v", started)
+	}
+	st, _ := store.LoadState()
+	if !st.CodexAttemptAt.Equal(now) {
+		t.Fatalf("RunNotify saved no attempt: %+v", st)
+	}
+	p, why := push.Select(r.cfg, st, true, false, now)
+	if !p.Codex || why != push.Notify || !p.Asked {
+		t.Fatalf("Select = %+v %v", p, why)
+	}
+	ran := 0
+	push.SetProbeCodex(t, func(context.Context, string) (contract.Tool, error) {
+		ran++
+		return contract.Tool{ReadAt: now, Windows: []contract.Window{{ID: "primary", UsedPercent: 4, ResetsAt: now.Add(time.Hour)}}}, nil
+	})
+	if err := push.Run(context.Background(), r.cfg, st, r.client, p, why, now); err != nil {
+		t.Fatal(err)
+	}
+	if ran != 1 {
+		t.Fatalf("codex probe ran %d times", ran)
+	}
+}
+
+func TestSelectGatesEachFlag(t *testing.T) {
+	cfg := &store.Config{ClaudePath: "/c", CodexPath: "/x"}
+	cfg.Claude.Hooked, cfg.Codex.Hooked = true, true
+	st := &store.State{}
+	p, why := push.Select(cfg, st, false, true, now)
+	if !p.Claude || p.Codex || why != push.Stop {
+		t.Fatalf("%+v %v", p, why)
+	}
+	st.ClaudeAttemptAt = now.Add(-time.Minute)
+	p, why = push.Select(cfg, st, false, true, now)
+	if p.Claude || !p.Asked || why != push.Timer {
+		t.Fatalf("vetoed flag must stay Asked only: %+v %v", p, why)
+	}
+	if p, _ = push.Select(cfg, st, false, false, now); p.Asked {
+		t.Fatal("no flag, not asked")
 	}
 }

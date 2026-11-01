@@ -25,9 +25,9 @@ const (
 // Probes selects which tools Probe should read.
 type Probes struct {
 	Claude, Codex bool
-	// Due makes Run apply the due rule even when no probe is selected (a
+	// Asked makes Run apply the due rule even when no probe is selected (a
 	// probe was asked for but ShouldProbe said not now).
-	Due bool
+	Asked bool
 }
 
 const (
@@ -62,8 +62,12 @@ func ShouldProbe(tool string, why Trigger, cfg *store.Config, st *store.State, n
 	if path == "" && (tool == "claude" || why == Timer || why == Force) {
 		return false
 	}
-	if age := now.Sub(attempt); age < attemptGap && age > -attemptGap {
-		return false
+	// Codex's notify hook keeps its own gap (RunNotify saves the attempt
+	// before it starts the push), so the gap does not apply to it here.
+	if !(tool == "codex" && why == Notify) {
+		if age := now.Sub(attempt); age < attemptGap && age > -attemptGap {
+			return false
+		}
 	}
 	check := st.Check(tool)
 	seen := check.SeenAt
@@ -104,4 +108,20 @@ func unchanged(old, next contract.Tool) bool {
 		}
 	}
 	return true
+}
+
+// Select turns `devlets push` flags into the probes to run and the trigger
+// that explains them. Each flag becomes a probe only when ShouldProbe agrees;
+// Asked records that a flag was given at all, so the due rule still applies.
+func Select(cfg *store.Config, st *store.State, readCodex, probeClaude bool, now time.Time) (Probes, Trigger) {
+	var p Probes
+	why := Timer
+	if readCodex && ShouldProbe("codex", Notify, cfg, st, now) {
+		p.Codex, why = true, Notify
+	}
+	if probeClaude && ShouldProbe("claude", Stop, cfg, st, now) {
+		p.Claude, why = true, Stop
+	}
+	p.Asked = readCodex || probeClaude
+	return p, why
 }
