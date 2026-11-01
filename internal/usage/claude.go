@@ -1,0 +1,265 @@
+// Package usage reads Claude's rate limits with a free headless `claude /usage`
+// and finds the claude and codex programs a scheduled run cannot see on PATH.
+package usage
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tidwall/gjson"
+
+	"github.com/joaquingalang/devlets-relay/internal/contract"
+	"github.com/joaquingalang/devlets-relay/internal/proc"
+	"github.com/joaquingalang/devlets-relay/internal/store"
+)
+
+// ClaudeResult is one probe's outcome. HasReading false means "no Claude
+// reading", never an empty one. Spent means the cost guard tripped.
+type ClaudeResult struct {
+	Tool       contract.Tool
+	HasReading bool
+	Spent      bool
+}
+
+// sessionVars are the variables of a running Claude session; a probe started
+// from inside one must not inherit them.
+var sessionVars = []string{
+	"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
+	"CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_SOCKET",
+	"CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED",
+}
+
+const nodeDirKey = "DEVLETS_NODE_DIR"
+
+func sameKey(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func pathKey() string {
+	if runtime.GOOS == "windows" {
+		return "Path"
+	}
+	return "PATH"
+}
+
+// ProbeEnv builds the probe's environment from base: session variables are
+// dropped, each saved entry whose key base lacks is added, and binDirs (then
+// the saved node directory) go first on PATH. A DEVLETS_NODE_DIR entry only
+// feeds PATH and is not passed on.
+func ProbeEnv(base []string, saved []string, binDirs ...string) []string {
+	var out []string
+	have := func(key string) bool {
+		for _, e := range out {
+			if k, _, _ := strings.Cut(e, "="); sameKey(k, key) {
+				return true
+			}
+		}
+		return false
+	}
+	pathIdx := -1
+	for _, e := range base {
+		k, _, _ := strings.Cut(e, "=")
+		drop := false
+		for _, s := range sessionVars {
+			if sameKey(k, s) {
+				drop = true
+			}
+		}
+		if drop {
+			continue
+		}
+		if sameKey(k, pathKey()) {
+			pathIdx = len(out)
+		}
+		out = append(out, e)
+	}
+	nodeDir := ""
+	for _, e := range saved {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok {
+			continue
+		}
+		if k == nodeDirKey {
+			nodeDir = v
+			continue
+		}
+		if !have(k) {
+			out = append(out, e)
+		}
+	}
+	var front []string
+	for _, d := range append(append([]string(nil), binDirs...), nodeDir) {
+		if d != "" {
+			front = append(front, d)
+		}
+	}
+	if len(front) > 0 {
+		if pathIdx >= 0 {
+			_, old, _ := strings.Cut(out[pathIdx], "=")
+			if old != "" {
+				front = append(front, old)
+			}
+			k, _, _ := strings.Cut(out[pathIdx], "=")
+			out[pathIdx] = k + "=" + strings.Join(front, string(os.PathListSeparator))
+		} else {
+			out = append(out, pathKey()+"="+strings.Join(front, string(os.PathListSeparator)))
+		}
+	}
+	return out
+}
+
+// ClaudeVersionOK reports whether `claudePath --version` starts with a
+// semver of at least 2.1.316 (the first version that prints usage_report).
+func ClaudeVersionOK(ctx context.Context, claudePath string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, claudePath, "--version")
+	proc.Prepare(cmd)
+	cmd.Cancel = func() error { return cmd.Process.Kill() }
+	cmd.WaitDelay = 500 * time.Millisecond
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	stop := proc.Contain(cmd)
+	defer stop()
+	if err := cmd.Wait(); err != nil {
+		return false
+	}
+	f := strings.Fields(out.String())
+	if len(f) == 0 {
+		return false
+	}
+	parts := strings.Split(f[0], ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var v [3]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return false
+		}
+		v[i] = n
+	}
+	min := [3]int{2, 1, 316}
+	for i := range v {
+		if v[i] != min[i] {
+			return v[i] > min[i]
+		}
+	}
+	return true
+}
+
+// ReadClaude runs the headless /usage probe and maps its two windows. On a
+// tripped cost guard it returns Spent and no reading. Nothing else from the
+// output is kept or logged.
+func ReadClaude(ctx context.Context, claudePath string, saved []string, timeout time.Duration) (ClaudeResult, error) {
+	dir, err := store.Dir()
+	if err != nil {
+		return ClaudeResult{}, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ClaudeResult{}, err
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(tctx, claudePath, "--safe-mode", "-p", "/usage",
+		"--output-format", "stream-json", "--verbose", "--no-session-persistence")
+	cmd.Dir = dir
+	cmd.Env = ProbeEnv(os.Environ(), saved, filepath.Dir(claudePath))
+	proc.Prepare(cmd)
+	cmd.Cancel = func() error { return cmd.Process.Kill() }
+	cmd.WaitDelay = 500 * time.Millisecond
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		return ClaudeResult{}, errors.New("could not start claude")
+	}
+	stop := proc.Contain(cmd)
+	_ = cmd.Wait()
+	timedOut := tctx.Err() != nil
+	stop()
+	if timedOut {
+		return ClaudeResult{Spent: true}, nil
+	}
+	return parseUsage(out.Bytes()), nil
+}
+
+func parseUsage(out []byte) ClaudeResult {
+	var res ClaudeResult
+	spent, sawResult := false, false
+	var tool contract.Tool
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || !gjson.ValidBytes(line) {
+			continue
+		}
+		msg := gjson.ParseBytes(line)
+		switch msg.Get("type").String() {
+		case "assistant":
+			if msg.Get("message.model").String() != "<synthetic>" {
+				spent = true
+			}
+			for _, k := range []string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
+				if msg.Get("message.usage."+k).Float() != 0 {
+					spent = true
+				}
+			}
+			for _, l := range msg.Get("usage_report.rate_limits.limits").Array() {
+				id := ""
+				switch l.Get("kind").String() {
+				case "session":
+					id = "five_hour"
+				case "weekly_all":
+					id = "seven_day"
+				default:
+					continue
+				}
+				pct, at := l.Get("percent"), l.Get("resets_at")
+				if pct.Type != gjson.Number || at.Type != gjson.String {
+					continue
+				}
+				t, err := time.Parse(time.RFC3339Nano, at.String())
+				if err != nil {
+					continue
+				}
+				p := pct.Float()
+				if p < 0 {
+					p = 0
+				}
+				if p > 100 {
+					p = 100
+				}
+				tool.Windows = append(tool.Windows, contract.Window{ID: id, UsedPercent: p, ResetsAt: t.UTC()})
+			}
+		case "result":
+			sawResult = true
+			if msg.Get("num_turns").Float() != 0 || msg.Get("total_cost_usd").Float() != 0 {
+				spent = true
+			}
+		}
+	}
+	if spent || !sawResult {
+		res.Spent = true
+		return res
+	}
+	if len(tool.Windows) > 0 {
+		tool.ReadAt = time.Now().UTC()
+		res.Tool, res.HasReading = tool, true
+	}
+	return res
+}
