@@ -13,6 +13,17 @@ builds:
     ldflags:
       - -s -w -X main.version={{.Version}}
 
+  # Windowless companion the scheduled task runs; shipped in the Windows zip.
+  - id: devletsw
+    main: ./cmd/devlets
+    binary: devletsw
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{.Version}} -H windowsgui
+
 # One universal macOS binary: devlets_<version>_darwin_all.tar.gz
 universal_binaries:
   - ids: [devlets]
@@ -20,6 +31,7 @@ universal_binaries:
 
 archives:
   - id: devlets
+    ids: [devlets, devletsw]
     formats: [tar.gz]
     format_overrides:
       - goos: windows

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -328,5 +329,125 @@ func TestCheckHostAllowsSite(t *testing.T) {
 		if err := checkHost(u); err == nil {
 			t.Errorf("%s allowed", u)
 		}
+	}
+}
+
+// zipWith builds a Windows zip holding the given files.
+func zipWith(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, _ := zw.Create(name)
+		w.Write([]byte(content))
+	}
+	zw.Close()
+	return buf.Bytes()
+}
+
+func windowsOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only")
+	}
+}
+
+func companionPath(exe string) string { return filepath.Join(filepath.Dir(exe), companionName) }
+
+func TestApplyReplacesBothOnWindows(t *testing.T) {
+	windowsOnly(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "NEWW"})
+	srv := fakeRelease(t, "v1.2.0", a, a)
+	exe := setup(t, srv, "1.1.0")
+	if err := os.WriteFile(companionPath(exe), []byte("OLDW"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "NEW" {
+		t.Errorf("devlets.exe = %q", got)
+	}
+	if got, _ := os.ReadFile(companionPath(exe)); string(got) != "NEWW" {
+		t.Errorf("devletsw.exe = %q", got)
+	}
+	CleanupOld()
+	entries, _ := os.ReadDir(filepath.Dir(exe))
+	if len(entries) != 2 {
+		t.Errorf("leftover files: %v", entries)
+	}
+}
+
+func TestApplyWithoutCompanionStillWorks(t *testing.T) {
+	windowsOnly(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW"})
+	srv := fakeRelease(t, "v1.2.0", a, a)
+	exe := setup(t, srv, "1.1.0")
+	if err := Apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "NEW" {
+		t.Errorf("devlets.exe = %q", got)
+	}
+	if _, err := os.Stat(companionPath(exe)); err == nil {
+		t.Error("devletsw.exe appeared from nowhere")
+	}
+}
+
+func TestFetchCompanionWhenPinned(t *testing.T) {
+	windowsOnly(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "NEWW"})
+	srv := fakeRelease(t, "v0.3.0", a, a)
+	exe := setup(t, srv, "0.3.0")
+	if err := FetchCompanion(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(companionPath(exe)); string(got) != "NEWW" {
+		t.Errorf("devletsw.exe = %q", got)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "OLD" {
+		t.Errorf("devlets.exe changed to %q", got)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(exe))
+	if len(entries) != 2 {
+		t.Errorf("leftover files: %v", entries)
+	}
+}
+
+func TestFetchCompanionRefusesOtherVersion(t *testing.T) {
+	windowsOnly(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "NEWW"})
+	srv := fakeRelease(t, "v0.3.1", a, a)
+	exe := setup(t, srv, "0.3.0")
+	err := FetchCompanion(context.Background())
+	if !errors.Is(err, ErrNotPinned) {
+		t.Fatalf("want ErrNotPinned, got %v", err)
+	}
+	assertUntouched(t, exe)
+}
+
+func TestFetchCompanionChecksHash(t *testing.T) {
+	windowsOnly(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "NEWW"})
+	other := zipWith(t, map[string]string{"devlets.exe": "X"})
+	srv := fakeReleaseManifest(t, "v0.3.0", a, a, http.StatusOK, manifestFor("0.3.0", other))
+	exe := setup(t, srv, "0.3.0")
+	if err := FetchCompanion(context.Background()); err == nil {
+		t.Fatal("want an error for a hash the site does not pin")
+	}
+	assertUntouched(t, exe)
+}
+
+// Upgrading from a release that shipped no companion: it is created.
+func TestApplyAddsMissingCompanion(t *testing.T) {
+	windowsOnly(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "NEWW"})
+	srv := fakeRelease(t, "v1.2.0", a, a)
+	exe := setup(t, srv, "1.1.0")
+	if err := Apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(companionPath(exe)); string(got) != "NEWW" {
+		t.Errorf("devletsw.exe = %q", got)
 	}
 }

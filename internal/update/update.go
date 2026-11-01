@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -43,6 +44,12 @@ var (
 	// ExePath returns the binary to replace.
 	ExePath = os.Executable
 )
+
+// companionName is the windowless binary the Windows scheduled task runs.
+const companionName = "devletsw.exe"
+
+// ErrNotPinned means getdevlets.com does not pin the running version.
+var ErrNotPinned = errors.New("Run devlets update first")
 
 const (
 	maxDownload   = 100 << 20
@@ -223,18 +230,50 @@ func Apply(ctx context.Context) error {
 	if !Newer(Current, version) {
 		return nil
 	}
+	name, archive, err := fetchVerified(ctx, r, version)
+	if err != nil {
+		return err
+	}
+	bin, err := extract(name, archive, binaryName())
+	if err != nil {
+		return err
+	}
+	exe, err := ExePath()
+	if err != nil {
+		return err
+	}
+	// Extract the companion before touching anything, so a bad archive
+	// changes nothing. Older releases have none, which is fine.
+	var comp []byte
+	if runtime.GOOS == "windows" {
+		if c, err := extract(name, archive, companionName); err == nil {
+			comp = c
+		}
+	}
+	if err := replace(exe, bin); err != nil {
+		return err
+	}
+	if comp != nil {
+		return replace(filepath.Join(filepath.Dir(exe), companionName), comp)
+	}
+	return nil
+}
+
+// fetchVerified downloads the archive for version from release r and checks
+// its SHA-256 against both getdevlets.com's manifest and checksums.txt.
+func fetchVerified(ctx context.Context, r *release, version string) (name string, archive []byte, err error) {
 	mdata, err := get(ctx, ManifestURL, 64<<10)
 	if err != nil {
-		return fmt.Errorf("could not read the release manifest from getdevlets.com: %w", err)
+		return "", nil, fmt.Errorf("could not read the release manifest from getdevlets.com: %w", err)
 	}
 	var man manifest
 	if err := json.Unmarshal(mdata, &man); err != nil {
-		return errors.New("the release manifest from getdevlets.com is not valid")
+		return "", nil, errors.New("the release manifest from getdevlets.com is not valid")
 	}
 	if man.Version != version {
-		return fmt.Errorf("version %s is not confirmed by getdevlets.com yet; try again later", version)
+		return "", nil, fmt.Errorf("version %s is not confirmed by getdevlets.com yet; try again later", version)
 	}
-	name := AssetName(version, runtime.GOOS, runtime.GOARCH)
+	name = AssetName(version, runtime.GOOS, runtime.GOARCH)
 	var archiveURL, sumsURL string
 	for _, a := range r.Assets {
 		switch a.Name {
@@ -245,24 +284,52 @@ func Apply(ctx context.Context) error {
 		}
 	}
 	if archiveURL == "" || sumsURL == "" {
-		return fmt.Errorf("release %s has no %s or checksums.txt", r.Tag, name)
+		return "", nil, fmt.Errorf("release %s has no %s or checksums.txt", r.Tag, name)
 	}
 	sums, err := get(ctx, sumsURL, 1<<20)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	archive, err := get(ctx, archiveURL, maxDownload)
+	archive, err = get(ctx, archiveURL, maxDownload)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	if err := verify(sums, name, archive); err != nil {
-		return err
+		return "", nil, err
 	}
 	got := sha256.Sum256(archive)
 	if want := strings.ToLower(man.SHA256[name]); want == "" || hex.EncodeToString(got[:]) != want {
-		return fmt.Errorf("%s does not match the hash getdevlets.com pins; nothing was changed", name)
+		return "", nil, fmt.Errorf("%s does not match the hash getdevlets.com pins; nothing was changed", name)
 	}
-	bin, err := extract(name, archive, binaryName())
+	return name, archive, nil
+}
+
+// FetchCompanion downloads devletsw.exe for the running version when it is
+// missing (Windows only; elsewhere it does nothing). It refuses unless
+// getdevlets.com pins exactly Current, and uses the same checks as Apply.
+func FetchCompanion(ctx context.Context) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	pinned, err := LatestPinned(ctx)
+	if err != nil {
+		return err
+	}
+	if pinned != Current {
+		return ErrNotPinned
+	}
+	r, err := latestRelease(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimPrefix(r.Tag, "v") != Current {
+		return ErrNotPinned
+	}
+	name, archive, err := fetchVerified(ctx, r, Current)
+	if err != nil {
+		return err
+	}
+	comp, err := extract(name, archive, companionName)
 	if err != nil {
 		return err
 	}
@@ -270,7 +337,16 @@ func Apply(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return replace(exe, bin)
+	dst := filepath.Join(filepath.Dir(exe), companionName)
+	next := dst + ".new"
+	if err := os.WriteFile(next, comp, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(next, dst); err != nil {
+		os.Remove(next)
+		return err
+	}
+	return nil
 }
 
 func verify(sums []byte, name string, archive []byte) error {
@@ -355,6 +431,13 @@ func replace(exe string, bin []byte) error {
 		}
 		return nil
 	}
+	if _, err := os.Stat(exe); os.IsNotExist(err) { // first install of the companion
+		if err := os.Rename(next, exe); err != nil {
+			os.Remove(next)
+			return err
+		}
+		return nil
+	}
 	old := exe + ".old"
 	os.Remove(old)
 	if err := os.Rename(exe, old); err != nil {
@@ -373,6 +456,7 @@ func replace(exe string, bin []byte) error {
 func CleanupOld() {
 	if exe, err := ExePath(); err == nil {
 		os.Remove(exe + ".old")
+		os.Remove(filepath.Join(filepath.Dir(exe), companionName+".old"))
 	}
 }
 
