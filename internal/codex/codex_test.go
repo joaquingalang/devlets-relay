@@ -523,3 +523,22 @@ func TestNotifyChainCannotLoop(t *testing.T) {
 		t.Fatalf("a chained process chained again: %q", calls)
 	}
 }
+
+func TestNotifyResetsSame(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", t.TempDir())
+	oldP := StartPush
+	StartPush = func(...string) error { return nil }
+	defer func() { StartPush = oldP }()
+	st := &store.State{}
+	st.CodexCheck.Same = 3
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunNotify([]string{`{"type":"agent-turn-complete"}`}, &store.Config{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := store.LoadState()
+	if got.CodexCheck.Same != 0 {
+		t.Fatalf("Same = %d", got.CodexCheck.Same)
+	}
+}

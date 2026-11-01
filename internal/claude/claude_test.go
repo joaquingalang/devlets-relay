@@ -422,3 +422,25 @@ func TestStatusLineRedrawDoesNotPushForVersion(t *testing.T) {
 		t.Fatalf("pushed %d times", len(e.pushes))
 	}
 }
+
+func TestStatusLineSeenAtThrottled(t *testing.T) {
+	e := setup(t, nil)
+	in := golden(t, "claude-statusline-with-rate-limits.json")
+	_ = RunStatusLine(bytes.NewReader(in), &bytes.Buffer{}, e.cfg, now)
+	st, _ := store.LoadState()
+	st.ClaudeCheck.Same = 2
+	_ = store.SaveState(st)
+	for i := 1; i <= 100; i++ {
+		_ = RunStatusLine(bytes.NewReader(in), &bytes.Buffer{}, e.cfg, now.Add(time.Duration(i)*300*time.Millisecond))
+	}
+	st, _ = store.LoadState()
+	if !st.ClaudeCheck.SeenAt.Equal(now) || st.ClaudeCheck.Same != 2 {
+		t.Fatalf("written within a minute: %+v", st.ClaudeCheck)
+	}
+	later := now.Add(61 * time.Second)
+	_ = RunStatusLine(bytes.NewReader(in), &bytes.Buffer{}, e.cfg, later)
+	st, _ = store.LoadState()
+	if !st.ClaudeCheck.SeenAt.Equal(later) || st.ClaudeCheck.Same != 0 {
+		t.Fatalf("not written after a minute: %+v", st.ClaudeCheck)
+	}
+}

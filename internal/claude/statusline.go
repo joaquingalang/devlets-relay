@@ -92,6 +92,13 @@ func RunStatusLine(stdin io.Reader, stdout io.Writer, cfg *store.Config, now tim
 	if !reflect.DeepEqual(st.Reading.Hooked, hooked) || st.Reading.Computer != cfg.Computer {
 		changed = true
 	}
+	// Seeing Claude Code at work counts as a read, but the file is written for
+	// that alone at most once a minute.
+	seen := st.ClaudeCheck.SeenAt.IsZero() || now.Sub(st.ClaudeCheck.SeenAt) >= time.Minute
+	if changed || seen {
+		st.ClaudeCheck.SeenAt = now.UTC()
+		st.ClaudeCheck.Same = 0
+	}
 	if changed {
 		if st.Reading.Tools == nil {
 			st.Reading.Tools = map[string]contract.Tool{}
@@ -102,6 +109,8 @@ func RunStatusLine(stdin io.Reader, stdout io.Writer, cfg *store.Config, now tim
 		st.Reading.Hooked = hooked
 		st.Reading.SentAt = now.UTC()
 		st.Reading.Tools["claude"] = tool
+	}
+	if changed || seen {
 		_ = store.SaveState(st)
 	}
 	if StartPush != nil && push.Due(st.LastPush, st.Reading, now, st.NextAllowed) {

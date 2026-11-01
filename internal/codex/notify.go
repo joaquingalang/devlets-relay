@@ -149,6 +149,7 @@ func RunNotify(args []string, cfg *store.Config, now time.Time) error {
 		return nil
 	}
 	st.CodexAttemptAt = now.UTC()
+	st.CodexCheck.Same = 0
 	if !corrupt && store.SaveState(st) != nil {
 		return nil // can't record the attempt, so don't risk a read on every turn
 	}
