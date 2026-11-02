@@ -61,13 +61,14 @@ One small reading per computer, encrypted before it leaves. Before encryption it
         { "id": "secondary", "usedPercent": 47, "minutes": 10080, "resetsAt": "2026-10-22T08:00:00Z" }
       ]
     }
-  }
+  },
+  "relayVersion": "0.3.0"
 }
 ```
 
-That's all of it: the computer's name, which tools are hooked, the percentages and when they reset. No prompts, no code, no files, no account details.
+That's all of it: the computer's name, which tools are hooked, the percentages and when they reset, and this program's version (so the phone can say when an update is available). No prompts, no code, no files, no account details.
 
-It sends at most once every five minutes, and only when a number has moved.
+It sends at most once every five minutes, and only when a number has moved or after an update.
 
 ## How it works
 
@@ -110,7 +111,7 @@ Without them, a reading is sent only when Claude Code's status line redraws or a
 - **A Stop hook** in Claude Code's settings starts a check after each Claude Code turn.
 - **A timer** (a scheduled task on Windows, a launch agent on macOS, a systemd user timer or a cron entry on Linux) runs `devlets tick` every 15 minutes. A check asks Claude Code and Codex for your usage limits using their own sign-ins; Devlets never reads those logins.
 
-Nothing new reaches the phone: the reading has the same fields as before. On macOS you may see a "Background item added" notice from the system; it is this timer.
+The checks send the same reading as before; nothing about your logins or your work reaches the phone. On macOS you may see a "Background item added" notice from the system; it is this timer.
 
 Run `devlets setup` to turn them on (it asks before changing anything), or answer yes when `devlets link` offers them. `devlets status` shows whether they are on and when the last check ran. `devlets unlink` removes both the timer and the Stop hook.
 
