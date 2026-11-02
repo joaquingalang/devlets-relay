@@ -248,10 +248,10 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	hasClaude, hasCodex := detect()
 	wantClaude, wantCodex := false, false
 	if hasClaude && !opts.NoClaude {
-		wantClaude = yesNo(r, out, opts, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]")
+		wantClaude = yesNo(r, out, opts, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]")
 	}
 	if hasCodex && !opts.NoCodex {
-		wantCodex = yesNo(r, out, opts, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply, and checks your limits in the background by asking Codex. [Y/n]")
+		wantCodex = yesNo(r, out, opts, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply. [Y/n]")
 	}
 	if !wantClaude && !wantCodex {
 		if !hasClaude && !hasCodex {

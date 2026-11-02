@@ -233,8 +233,8 @@ func TestLinkFlow(t *testing.T) {
 	}
 	s := out.String()
 	t.Log("\n" + s)
-	if !strings.Contains(s, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]") ||
-		!strings.Contains(s, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply, and checks your limits in the background by asking Codex. [Y/n]") {
+	if !strings.Contains(s, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]") ||
+		!strings.Contains(s, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply. [Y/n]") {
 		t.Errorf("questions missing:\n%s", s)
 	}
 	if !strings.Contains(s, "or open it with your phone's camera\n") || strings.Contains(s, "camera:") {
