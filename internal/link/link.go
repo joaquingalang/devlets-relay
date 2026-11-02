@@ -52,7 +52,11 @@ var ErrReported = errors.New("already reported")
 var ErrNoTerminal = errors.New("devlets link needs a terminal to ask before changing your settings. Run it in a terminal, or pass --yes.")
 
 const (
-	msgNothingToLink = "Neither Claude Code nor Codex is set up to send usage. Nothing to link."
+	msgNoTools = "Neither Claude Code nor Codex is installed on this computer.\n" +
+		"Install one and sign in once, then run devlets link again:\n" +
+		"  Claude Code: https://code.claude.com/docs/en/setup\n" +
+		"  Codex: https://developers.openai.com/codex/cli"
+	msgNothingToLink = "Nothing to link."
 	msgShowAgain     = "Run devlets link again within 7 days to show the code."
 	msgRemoved       = "This link was removed from the phone. Run devlets link to set it up again."
 	msgClaudeLeft    = "Your Claude Code status line was changed after linking, so Devlets left it as it is."
@@ -244,13 +248,17 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	hasClaude, hasCodex := detect()
 	wantClaude, wantCodex := false, false
 	if hasClaude && !opts.NoClaude {
-		wantClaude = yesNo(r, out, opts, "Send Claude usage? This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]")
+		wantClaude = yesNo(r, out, opts, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]")
 	}
 	if hasCodex && !opts.NoCodex {
-		wantCodex = yesNo(r, out, opts, "Send Codex usage? This runs Devlets after each Codex reply. [Y/n]")
+		wantCodex = yesNo(r, out, opts, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply, and checks your limits in the background by asking Codex. [Y/n]")
 	}
 	if !wantClaude && !wantCodex {
-		fmt.Fprintln(out, msgNothingToLink)
+		if !hasClaude && !hasCodex {
+			fmt.Fprintln(out, msgNoTools)
+		} else {
+			fmt.Fprintln(out, msgNothingToLink)
+		}
 		return ErrReported
 	}
 	wantBackground := askBackground(r, out, opts)

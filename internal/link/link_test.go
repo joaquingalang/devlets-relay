@@ -233,8 +233,8 @@ func TestLinkFlow(t *testing.T) {
 	}
 	s := out.String()
 	t.Log("\n" + s)
-	if !strings.Contains(s, "Send Claude usage? This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]") ||
-		!strings.Contains(s, "Send Codex usage? This runs Devlets after each Codex reply. [Y/n]") {
+	if !strings.Contains(s, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line and a reply hook, and checks your limits in the background by asking Claude Code. Your current status line keeps working. [Y/n]") ||
+		!strings.Contains(s, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply, and checks your limits in the background by asking Codex. [Y/n]") {
 		t.Errorf("questions missing:\n%s", s)
 	}
 	if !strings.Contains(s, "or open it with your phone's camera\n") || strings.Contains(s, "camera:") {
@@ -318,7 +318,7 @@ func TestLinkFlags(t *testing.T) {
 	if !cfg.Claude.Hooked || cfg.Codex.Hooked {
 		t.Errorf("--yes --no-codex: %+v", cfg)
 	}
-	if strings.Contains(out.String(), "Send Codex usage?") {
+	if strings.Contains(out.String(), "Send your Codex usage") {
 		t.Errorf("must not ask about a skipped tool")
 	}
 	if b, _ := os.ReadFile(e.codex); string(b) != codexBefore {
@@ -597,13 +597,15 @@ func TestLinkNothingToLink(t *testing.T) {
 		name string
 		o    func(*env) Options
 		in   string
+		want string
+		not  string
 	}{
 		{"none detected", func(e *env) Options {
 			o := e.opts(false)
 			o.Detect = func() (bool, bool) { return false, false }
 			return o
-		}, ""},
-		{"both declined", func(e *env) Options { return e.opts(false) }, "n\nn\n"},
+		}, "", msgNoTools, ""},
+		{"both declined", func(e *env) Options { return e.opts(false) }, "n\nn\n", "Nothing to link.", msgNoTools},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
@@ -614,8 +616,11 @@ func TestLinkNothingToLink(t *testing.T) {
 			if !errors.Is(err, ErrReported) {
 				t.Fatalf("err = %v", err)
 			}
-			if !strings.Contains(out.String(), "Neither Claude Code nor Codex is set up to send usage. Nothing to link.") {
+			if !strings.Contains(out.String(), tc.want) {
 				t.Errorf("output: %s", out.String())
+			}
+			if tc.not != "" && strings.Contains(out.String(), tc.not) {
+				t.Errorf("must not say %q: %s", tc.not, out.String())
 			}
 			if posts(e) != 0 || codexRead {
 				t.Errorf("must not read Codex or create a box (posts=%d, read=%v)", posts(e), codexRead)
@@ -640,7 +645,7 @@ func TestLinkBothHooksFailDeletesBox(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := Run(context.Background(), strings.NewReader("y\ny\n"), &out, e.opts(false))
-	if !errors.Is(err, ErrReported) || !strings.Contains(out.String(), "Neither Claude Code nor Codex is set up to send usage. Nothing to link.") {
+	if !errors.Is(err, ErrReported) || !strings.Contains(out.String(), msgNothingToLink) {
 		t.Fatalf("err=%v out=%s", err, out.String())
 	}
 	if posts(e) != 1 {
@@ -991,5 +996,43 @@ func TestStatusShowsProbesAndProbeOff(t *testing.T) {
 	want := "Claude probe: off, because a check spent tokens. devlets update, or linking again, turns it back on.\n"
 	if !strings.Contains(s, want) {
 		t.Errorf("want %q in:\n%s", want, s)
+	}
+}
+
+func TestNoToolsMessageNamesWhatToInstall(t *testing.T) {
+	want := "Neither Claude Code nor Codex is installed on this computer.\n" +
+		"Install one and sign in once, then run devlets link again:\n" +
+		"  Claude Code: https://code.claude.com/docs/en/setup\n" +
+		"  Codex: https://developers.openai.com/codex/cli\n"
+	if msgNoTools+"\n" != want {
+		t.Errorf("msgNoTools = %q", msgNoTools)
+	}
+}
+
+func TestEveryHookFailingSaysNothingToLinkAndDeletesTheBox(t *testing.T) {
+	e := setup(t)
+	// settings paths that are directories cannot be read, so both hooks fail
+	for _, p := range []string{e.claude, e.codex} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	err := Run(context.Background(), strings.NewReader("y\ny\nn\n"), &out, e.opts(false))
+	if !errors.Is(err, ErrReported) {
+		t.Fatalf("err = %v\n%s", err, out.String())
+	}
+	s := strings.TrimRight(out.String(), "\n")
+	if !strings.HasSuffix(s, "Nothing to link.") || strings.Contains(s, msgNoTools) {
+		t.Errorf("output:\n%s", out.String())
+	}
+	if !strings.Contains(s, "Skipping Claude Code.") {
+		t.Errorf("specific failure line missing:\n%s", s)
+	}
+	if _, err := store.LoadConfig(); err != store.ErrNotLinked {
+		t.Errorf("config must be removed")
 	}
 }
