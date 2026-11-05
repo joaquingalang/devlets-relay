@@ -7,6 +7,7 @@ package link
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -762,8 +763,8 @@ func pollHello(wctx context.Context, client *mailbox.Client, boxID, writeToken s
 				}
 				// only a hello that names a phone counts: a reading the server
 				// reflects back opens too, but has no phone (RH1)
-				if json.Unmarshal(pt, &h) == nil && cleanName(h.Phone) != "" {
-					return cleanName(h.Phone), nil
+				if json.Unmarshal(pt, &h) == nil && CleanName(h.Phone) != "" {
+					return CleanName(h.Phone), nil
 				}
 			}
 		}
@@ -777,7 +778,7 @@ func pollHello(wctx context.Context, client *mailbox.Client, boxID, writeToken s
 
 // cleanName drops control characters from a name that came from another device.
 // It returns "" when nothing is left.
-func cleanName(s string) string {
+func CleanName(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -865,15 +866,35 @@ func Unlink(ctx context.Context, out io.Writer, opts Options) error {
 		return fmt.Errorf("cannot read the saved link: %w", err)
 	}
 	client := &mailbox.Client{Base: apiFor(opts, cfg), Version: Version}
-	if err := teardown(ctx, out, cfg, client, false); err != nil {
+	t := opts.term(out)
+	if !t.Rich {
+		if err := teardown(ctx, out, cfg, client, false); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Unlinked. Your Claude Code and Codex settings are back as they were.")
+		return nil
+	}
+	t.Header(Version, CleanName(cfg.Computer))
+	// teardown's messages are held until the spinner is gone, so they don't
+	// tangle with it. Spin may return early (Ctrl-C) while teardown still
+	// runs on cfg: wait for it before anything else touches the files.
+	var held bytes.Buffer
+	done := make(chan error, 1)
+	t.Spin(ctx, "Removing the link and restoring your settings…", func() {
+		done <- teardown(ctx, &held, cfg, client, false)
+	})
+	err = <-done
+	_, _ = out.Write(held.Bytes())
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Unlinked. Your Claude Code and Codex settings are back as they were.")
+	t.OK("Unlinked", "your Claude Code and Codex settings are back as they were")
 	return nil
 }
 
-// Status is `devlets status` (BR13).
-func Status(out io.Writer, now time.Time) error {
+// Status is `devlets status` (BR13). A nil t, or a plain one, prints today's
+// layout byte for byte.
+func Status(out io.Writer, now time.Time, t *ui.Term) error {
 	cfg, err := store.LoadConfig()
 	if errors.Is(err, store.ErrNotLinked) {
 		fmt.Fprintln(out, "Not linked. Run devlets link.")
@@ -885,6 +906,17 @@ func Status(out io.Writer, now time.Time) error {
 	st, err := store.LoadState()
 	if err != nil {
 		st = &store.State{}
+	}
+	if t != nil && t.Rich {
+		rt := *t
+		if rt.Out == nil {
+			rt.Out = out
+		}
+		richStatus(&rt, cfg, st, now)
+		if AfterStatus != nil {
+			AfterStatus(out)
+		}
+		return nil
 	}
 	id := cfg.BoxID
 	if len(id) > 4 {
@@ -923,6 +955,75 @@ func Status(out io.Writer, now time.Time) error {
 		AfterStatus(out)
 	}
 	return nil
+}
+
+// richStatus is Status's rich look (plan §3.2).
+func richStatus(t *ui.Term, cfg *store.Config, st *store.State, now time.Time) {
+	row := func(label, value string) { t.Println("  " + padRunes(label, 13) + " " + value) }
+	tick := t.Grey(34, "✓")
+	t.Header(Version, CleanName(cfg.Computer))
+	any := false
+	for _, name := range []string{"claude", "codex"} {
+		if (name == "claude" && !cfg.Claude.Hooked) || (name == "codex" && !cfg.Codex.Hooked) {
+			continue
+		}
+		var tool *contract.Tool
+		m := ui.PickWindow(name, nil, now)
+		if v, ok := st.Reading.Tools[name]; ok {
+			tool = &v
+			m = ui.PickWindow(name, tool, now)
+			if !v.ReadAt.IsZero() {
+				m.ReadText = "read " + age(now, v.ReadAt)
+			}
+		}
+		t.Println("  " + t.Meter(m, now))
+		any = true
+	}
+	if any {
+		t.Println()
+	}
+	hook := func(label string, h store.Hook) string {
+		if h.Hooked {
+			return tick + " " + label
+		}
+		return t.Dim("· " + label)
+	}
+	row("Hooks", hook("Claude Code", cfg.Claude)+"   "+hook("Codex", cfg.Codex))
+	bg := cfg.Background
+	switch {
+	case !bg.Timer && bg.StopHook:
+		row("Background", tick+" on (reply hook only)")
+	case bg.Timer && st.LastTickAt.IsZero():
+		row("Background", tick+" on · no check yet")
+	case bg.Timer:
+		row("Background", tick+" on · last check "+age(now, st.LastTickAt))
+	default:
+		row("Background", t.Dim("off · run devlets setup"))
+	}
+	if st.LastPush.At.IsZero() {
+		row("Phone", tick+" linked · "+t.Dim("no push yet"))
+	} else {
+		row("Phone", tick+" linked · last push "+age(now, st.LastPush.At))
+	}
+	var notes []string
+	if note := oldClaudeNote(cfg, st); note != "" {
+		notes = append(notes, note)
+	}
+	if cfg.Codex.Hooked && cfg.Codex.Previous != nil {
+		if note := codex.PreviousNote(*cfg.Codex.Previous); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	if cfg.ClaudeProbeOff {
+		notes = append(notes, fmt.Sprintf("Probes: Claude %d, Codex %d", st.ClaudeCheck.Probes, st.CodexCheck.Probes),
+			"Claude probe: off, because a check spent tokens. devlets update, or linking again, turns it back on.")
+	}
+	if len(notes) > 0 {
+		t.Println()
+		for _, n := range notes {
+			t.Println("  " + t.Dim(n))
+		}
+	}
 }
 
 // claudeVersion is usage.ClaudeVersion; tests replace it.
@@ -1063,7 +1164,11 @@ func runSetup(ctx context.Context, out io.Writer, opts Options, cfg *store.Confi
 	client := &mailbox.Client{Base: apiFor(opts, cfg), Version: Version}
 	sctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	if err := background.Setup(sctx, out, cfg, exe, client); err != nil {
+	bo := background.Options{}
+	if t := opts.term(out); t.Rich {
+		bo.Spin = func(msg string, work func()) { t.Spin(sctx, msg, work) }
+	}
+	if err := background.SetupWith(sctx, out, cfg, exe, client, bo); err != nil {
 		fmt.Fprintln(out, err)
 		return false
 	}
@@ -1087,6 +1192,7 @@ func Setup(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		}
 		in = strings.NewReader("")
 	}
+	opts.term(out).Banner(Version, "Your AI limits,", "on your phone.")
 	on, err := askBackground(bufio.NewReader(in), out, opts)
 	if err != nil {
 		fmt.Fprintln(out, msgCancelled)

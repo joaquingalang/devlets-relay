@@ -73,6 +73,9 @@ type MeterLine struct {
 	Left       float64
 	Label      string
 	ResetsAt   time.Time
+	// ReadText, when set ("read 4 min ago"), takes the place of the reset in
+	// the rich line. Plain lines are unchanged.
+	ReadText string
 }
 
 // PickWindow chooses the named window with the least left.
@@ -146,8 +149,11 @@ func (t *Term) Meter(m MeterLine, now time.Time) string {
 	case m.Tool == "claude":
 		bar = t.Hex(claudeHex, bar)
 	}
-	return name + bar + fmt.Sprintf("  %d%% left   ", pct(m.Left)) +
-		t.Dim(m.Label+" · resets "+when(m.ResetsAt, now))
+	tail := m.Label + " · resets " + when(m.ResetsAt, now)
+	if m.ReadText != "" {
+		tail = m.ReadText
+	}
+	return name + bar + fmt.Sprintf("  %d%% left   ", pct(m.Left)) + t.Dim(tail)
 }
 
 func pct(left float64) int {

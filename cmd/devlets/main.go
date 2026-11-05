@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"github.com/joaquingalang/devlets-relay/internal/background"
@@ -20,6 +21,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 	"github.com/joaquingalang/devlets-relay/internal/tick"
+	"github.com/joaquingalang/devlets-relay/internal/ui"
 	"github.com/joaquingalang/devlets-relay/internal/update"
 )
 
@@ -71,12 +73,12 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "--version", "-version", "version":
-		offerBackground(stdin, stdout, stderr)
+		offerBackground(nil, stdin, stdout, stderr)
 		fmt.Fprintln(stdout, version)
 		cachedNotice(stderr) // stderr: scripts parse stdout, v=$(devlets --version)
 		return 0
 	case "-h", "--help", "help":
-		offerBackground(stdin, stdout, stderr)
+		offerBackground(nil, stdin, stdout, stderr)
 		fmt.Fprint(stdout, usage)
 		cachedNotice(stdout)
 		return 0
@@ -113,11 +115,13 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "update":
 		return withNotice(runUpdate(stdin, stdout, stderr), stdout)
 	case "status":
-		offerBackground(stdin, stdout, stderr)
+		t := lookFor(stdout, false)
+		defer t.Restore()
+		offerBackground(t, stdin, stdout, stderr)
 		link.Version = version
 		update.Current = version
 		link.AfterStatus = statusNotice
-		if err := link.Status(stdout, time.Now()); err != nil {
+		if err := link.Status(stdout, time.Now(), t); err != nil {
 			fmt.Fprintf(stderr, "devlets status: %v\n", err)
 			return 1
 		}
@@ -125,9 +129,14 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "unlink":
 		link.Version = version
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		t := lookFor(stdout, false)
+		defer t.Restore()
+		// Ctrl-C ends the spinner, so the cursor comes back and the command reports.
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		if err := link.Unlink(ctx, stdout, link.Options{}); err != nil {
+		if err := link.Unlink(ctx, stdout, link.Options{UI: t}); err != nil {
 			fmt.Fprintf(stderr, "devlets unlink: %v\n", err)
 			return 1
 		}
@@ -191,43 +200,100 @@ func healHelper(w io.Writer, loud bool) bool {
 	return true
 }
 
+// spinWait runs work under a spinner in the rich look, and always waits for
+// it to finish, so a Ctrl-C never leaves it running while the command goes on.
+// The plain look just runs it. It returns false if ctx ended first.
+func spinWait(ctx context.Context, t *ui.Term, msg string, work func()) bool {
+	if !t.Rich {
+		work()
+		return true
+	}
+	done := make(chan struct{})
+	ok := t.Spin(ctx, msg, func() {
+		defer close(done)
+		work()
+	})
+	<-done
+	return ok
+}
+
+// failTo reports an error on stderr: the rich look when stderr is a terminal
+// too, today's plain line otherwise.
+func failTo(t *ui.Term, stderr io.Writer, plain string) {
+	if f, ok := stderr.(*os.File); ok && t.Rich && isTerminal(f) {
+		et := *t
+		et.Out = stderr
+		et.Fail(strings.TrimSuffix(plain, "\n"))
+		return
+	}
+	fmt.Fprint(stderr, plain)
+}
+
 // runUpdate is `devlets update`. The one-time background offer comes only
 // when already up to date: after an update the new version offers it, and an
 // offer while a newer release is pinned would hit ErrNotPinned.
 func runUpdate(stdin io.Reader, stdout, stderr io.Writer) int {
 	update.Current = version
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t := lookFor(stdout, false)
+	defer t.Restore()
+	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	ctx, cancel := context.WithTimeout(sig, 2*time.Minute)
 	defer cancel()
 	if version == "dev" {
 		fmt.Fprintln(stdout, "This is a development build. Install a release to update.")
 		return 0
 	}
-	latest, newer, err := updateCheck(ctx)
+	if t.Rich {
+		computer := ""
+		if cfg, err := store.LoadConfig(); err == nil {
+			computer = link.CleanName(cfg.Computer)
+		}
+		t.Header(version, computer)
+	}
+	var (
+		latest string
+		newer  bool
+		err    error
+	)
+	spinWait(ctx, t, "Checking for a newer version…", func() { latest, newer, err = updateCheck(ctx) })
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
-		fmt.Fprintf(stderr, "devlets update: %v\n", err)
+		failTo(t, stderr, fmt.Sprintf("devlets update: %v\n", err))
 		return 1
 	}
 	if !newer {
-		fmt.Fprintf(stdout, "devlets %s is up to date.\n", version)
+		if t.Rich {
+			t.OK("Up to date", "v"+version)
+		} else {
+			fmt.Fprintf(stdout, "devlets %s is up to date.\n", version)
+		}
 		clearProbeOff()
 		if !healHelper(stderr, true) {
 			return 1
 		}
-		offerBackground(stdin, stdout, stderr)
+		offerBackground(t, stdin, stdout, stderr)
 		return 0
 	}
-	if err := updateApply(ctx); err != nil {
+	spinWait(ctx, t, "Downloading and checking v"+latest+"…", func() { err = updateApply(ctx) })
+	if err != nil {
 		var ce *update.CompanionError
 		if errors.As(err, &ce) {
 			// The main binary is new; only the helper is stale.
-			fmt.Fprintf(stderr, "devlets update: devlets is now %s, but %v\nThe 15-minute check may be running. Run devlets update again in a minute, or devlets setup, and it will be replaced.\n", latest, ce)
+			failTo(t, stderr, fmt.Sprintf("devlets update: devlets is now %s, but %v\nThe 15-minute check may be running. Run devlets update again in a minute, or devlets setup, and it will be replaced.\n", latest, ce))
 			clearProbeOff()
 			return 1
 		}
-		fmt.Fprintf(stderr, "devlets update: %v\n", err)
+		failTo(t, stderr, fmt.Sprintf("devlets update: %v\n", err))
 		return 1
 	}
-	fmt.Fprintf(stdout, "Updated devlets %s to %s.\n", version, latest)
+	if t.Rich {
+		t.OK("Updated", "v"+version+" → v"+latest)
+	} else {
+		fmt.Fprintf(stdout, "Updated devlets %s to %s.\n", version, latest)
+	}
 	clearProbeOff()
 	return 0
 }
@@ -244,7 +310,7 @@ func clearProbeOff() {
 // offerBackground is the one-time "turn this on?" for a link made before the
 // background checks existed. It asks only when linked, a terminal is attached
 // and the user has not answered yet.
-func offerBackground(stdin io.Reader, stdout, stderr io.Writer) {
+func offerBackground(t *ui.Term, stdin io.Reader, stdout, stderr io.Writer) {
 	cfg, err := store.LoadConfig()
 	if err != nil || !link.NeedsOffer(cfg) {
 		return
@@ -255,7 +321,11 @@ func offerBackground(stdin io.Reader, stdout, stderr io.Writer) {
 	link.Version = version
 	update.Current = version
 	wirePush(stderr)
-	link.OfferBackground(bufio.NewReader(stdin), stdout, link.Options{Terminal: true}, cfg)
+	if t == nil {
+		t = lookFor(stdout, false)
+		defer t.Restore()
+	}
+	link.OfferBackground(bufio.NewReader(stdin), stdout, link.Options{Terminal: true, UI: t, Keys: keysFor(stdin)}, cfg)
 }
 
 // offerTerminal says whether the offer may ask: stdin and stdout must both be
@@ -284,9 +354,13 @@ func runSetup(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	link.Version = version
 	update.Current = version
+	t := lookFor(stdout, opts.Yes)
+	defer t.Restore()
+	opts.UI = t
 	in, closeIn := promptInput(stdin)
 	defer closeIn()
 	opts.Terminal = in != nil
+	opts.Keys = keysFor(in)
 	wirePush(stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -321,9 +395,13 @@ func runLink(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	link.Version = version
+	t := lookFor(stdout, opts.Yes)
+	defer t.Restore()
+	opts.UI = t
 	in, closeIn := promptInput(stdin)
 	defer closeIn()
 	opts.Terminal = in != nil
+	opts.Keys = keysFor(in)
 	wirePush(io.Discard) // a 404 during the first check still unlinks; no noise
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

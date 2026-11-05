@@ -39,3 +39,19 @@ func terminalInput(stdin io.Reader) (in io.Reader, closeFn func()) {
 func isTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd())) || ui.IsMsysPty(f)
 }
+
+// lookFor is the look for a public command's output (RL2).
+func lookFor(stdout io.Writer, yes bool) *ui.Term {
+	return ui.Detect(stdout, yes, os.Getenv)
+}
+
+// keysFor opens the raw key reader for the pickers, or is nil when the input
+// is not a real console: a pipe, a test reader, or a Git Bash pipe, where raw
+// mode can't be switched on and line prompts are used instead.
+func keysFor(in io.Reader) func() (ui.Keys, func(), error) {
+	f, ok := in.(*os.File)
+	if !ok || f == nil || ui.IsMsysPty(f) {
+		return nil
+	}
+	return func() (ui.Keys, func(), error) { return ui.OpenKeys(f) }
+}

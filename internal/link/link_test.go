@@ -492,7 +492,7 @@ func TestUnlinkKeepsConfigWhenRestoreFails(t *testing.T) {
 func TestStatusNotLinked(t *testing.T) {
 	setup(t)
 	var out bytes.Buffer
-	if err := Status(&out, time.Now()); err != nil {
+	if err := Status(&out, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(out.String()) != "Not linked. Run devlets link." {
@@ -515,7 +515,7 @@ func TestStatusLinked(t *testing.T) {
 	AfterStatus = func(io.Writer) { called = true }
 	defer func() { AfterStatus = oldHook }()
 	var out bytes.Buffer
-	if err := Status(&out, now); err != nil {
+	if err := Status(&out, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
@@ -946,7 +946,7 @@ func TestLinkPrintsConfirmCode(t *testing.T) {
 func statusText(t *testing.T, now time.Time) string {
 	t.Helper()
 	var out bytes.Buffer
-	if err := Status(&out, now); err != nil {
+	if err := Status(&out, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -1375,5 +1375,64 @@ func TestLinkPrintsNoPlainKeyRich(t *testing.T) {
 		if strings.Contains(out.String(), secret) {
 			t.Errorf("link output contains the %s", name)
 		}
+	}
+}
+
+// plainText strips the escape sequences a rich Term wrote.
+func plainText(s string) string {
+	return richEsc.ReplaceAllString(s, "")
+}
+
+func TestRichStatus(t *testing.T) {
+	e := setup(t)
+	linkOnce(t, e)
+	st, _ := store.LoadState()
+	now := time.Now().UTC()
+	st.Reading.Tools = map[string]contract.Tool{"codex": {ReadAt: now.Add(-4 * time.Minute), Windows: []contract.Window{{Minutes: 300, UsedPercent: 1, ResetsAt: now.Add(time.Hour)}}}}
+	st.LastPush = store.Pushed{At: now.Add(-4 * time.Minute)}
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	term := &ui.Term{Out: &out, Rich: true, Width: 80, Sleep: func(time.Duration) {}}
+	Version = "9.9.9"
+	if err := Status(&out, now, term); err != nil {
+		t.Fatal(err)
+	}
+	s := plainText(out.String())
+	t.Log("\n" + s)
+	for _, want := range []string{"DEVLETS RELAY · v9.9.9", "Claude", "% left", "read 4 min ago", "Hooks", "✓ Codex", "Background", "Phone", "last push 4 min ago"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("rich status lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "Probes:") {
+		t.Errorf("Probes line only when the probe is off:\n%s", s)
+	}
+}
+
+func TestRichUnlink(t *testing.T) {
+	e := setup(t)
+	cfg := linkOnce(t, e)
+	var out bytes.Buffer
+	o := Options{API: e.srv.URL, UI: &ui.Term{Rich: true, Width: 80, Sleep: func(time.Duration) {}}}
+	if err := Unlink(context.Background(), &out, o); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	s := plainText(out.String())
+	if !strings.Contains(s, "✓ Unlinked") || !strings.Contains(s, "your Claude Code and Codex settings are back as they were") {
+		t.Errorf("output: %s", s)
+	}
+	if b, _ := os.ReadFile(e.claude); string(b) != claudeBefore {
+		t.Errorf("claude not restored: %s", b)
+	}
+	if b, _ := os.ReadFile(e.codex); string(b) != codexBefore {
+		t.Errorf("codex not restored: %s", b)
+	}
+	if _, err := store.LoadConfig(); err != store.ErrNotLinked {
+		t.Errorf("config should be gone: %v", err)
+	}
+	if !e.deleted(cfg.BoxID) {
+		t.Errorf("box not deleted")
 	}
 }

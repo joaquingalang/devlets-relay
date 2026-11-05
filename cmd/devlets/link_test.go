@@ -57,3 +57,44 @@ func TestPromptInputUsesNoPipe(t *testing.T) {
 		t.Fatal("piped stdin used as the answer source")
 	}
 }
+
+func TestPipedOutputHasNoEscapes(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", t.TempDir())
+	t.Setenv("DEVLETS_API", "http://127.0.0.1:1")
+	old := promptInput
+	promptInput = func(io.Reader) (io.Reader, func()) { return nil, func() {} }
+	defer func() { promptInput = old }()
+	for _, args := range [][]string{{"status"}, {"unlink"}, {"link", "--yes"}, {"setup", "--yes"}} {
+		var buf bytes.Buffer
+		runWith(args, strings.NewReader(""), &buf, &buf)
+		if strings.Contains(buf.String(), "\x1b") {
+			t.Errorf("%v wrote an escape: %q", args, buf.String())
+		}
+	}
+}
+
+func TestNoColorHasNoEscapes(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", t.TempDir())
+	t.Setenv("NO_COLOR", "1")
+	f, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if code := runWith([]string{"status"}, strings.NewReader(""), f, f); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	b, _ := os.ReadFile(f.Name())
+	if strings.Contains(string(b), "\x1b") {
+		t.Errorf("NO_COLOR output has an escape: %q", b)
+	}
+}
+
+func TestKeysFor(t *testing.T) {
+	if keysFor(strings.NewReader("")) != nil {
+		t.Error("a non-file reader must give no keys")
+	}
+	if keysFor(nil) != nil {
+		t.Error("nil input must give no keys")
+	}
+}
