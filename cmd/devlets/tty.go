@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 
+	"github.com/joaquingalang/devlets-relay/internal/ui"
 	"golang.org/x/term"
 )
 
@@ -36,5 +37,5 @@ func terminalInput(stdin io.Reader) (in io.Reader, closeFn func()) {
 // isTerminal is a console or tty, or (on Windows) a Git Bash/MSYS terminal,
 // which hands programs a named pipe instead of a console.
 func isTerminal(f *os.File) bool {
-	return term.IsTerminal(int(f.Fd())) || isMsysPty(f)
+	return term.IsTerminal(int(f.Fd())) || ui.IsMsysPty(f)
 }

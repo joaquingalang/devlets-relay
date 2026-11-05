@@ -1,4 +1,4 @@
-package main
+package ui
 
 import (
 	"os"
@@ -8,9 +8,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// isMsysPty reports whether f is the pipe a Cygwin or MSYS terminal (Git
+// IsMsysPty reports whether f is the pipe a Cygwin or MSYS terminal (Git
 // Bash's mintty) uses as a tty: \{cygwin,msys}-<hex>-pty<n>-{from,to}-master.
-func isMsysPty(f *os.File) bool {
+func IsMsysPty(f *os.File) bool {
 	if t, err := windows.GetFileType(windows.Handle(f.Fd())); err != nil || t != windows.FILE_TYPE_PIPE {
 		return false
 	}
