@@ -32,6 +32,9 @@ universal_binaries:
 archives:
   - id: devlets
     ids: [devlets, devletsw]
+    # Windows zips carry devlets.exe and devletsw.exe, other platforms one binary;
+    # without this a real release (not a snapshot) refuses the mixed counts.
+    allow_different_binary_count: true
     formats: [tar.gz]
     format_overrides:
       - goos: windows
