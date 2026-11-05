@@ -573,6 +573,43 @@ func TestUnhookWrappedNoPrevious(t *testing.T) {
 	}
 }
 
+// An older Relay saved the ChatGPT app's wrap around Devlets as the previous notify
+// (its unlink left the wrap, and a relink adopted it). Unlink must not put it back.
+func TestUnhookDropsSavedPreviousThatIsDevlets(t *testing.T) {
+	wrapped := "model = \"gpt-5\"\n" + wrappedNotify + "[tui]\nx = 1\n"
+	p := codexHome(t, &wrapped)
+	ours := "model = \"gpt-5\"\nnotify = [\"C:\\\\bin\\\\devlets.exe\", \"codex-notify\"]\n[tui]\nx = 1\n"
+	if err := os.WriteFile(p, []byte(ours), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unhook(wrappedNotify); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(p); string(got) != "model = \"gpt-5\"\n[tui]\nx = 1\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSavedPreviousThatIsWrappedDevletsIsNotChained(t *testing.T) {
+	t.Setenv("DEVLETS_CONFIG_DIR", t.TempDir())
+	prev := wrappedNotify
+	cfg := &store.Config{Codex: store.Hook{Hooked: true, Previous: &prev}}
+	var chained [][]string
+	oldC, oldP := StartChain, StartPush
+	StartChain = func(argv, env []string) error { chained = append(chained, argv); return nil }
+	StartPush = func(args ...string) error { return nil }
+	defer func() { StartChain, StartPush = oldC, oldP }()
+	if err := RunNotify([]string{`{"type":"agent-turn-complete"}`}, cfg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(chained) != 0 {
+		t.Fatalf("chained %q", chained)
+	}
+	if got := PreviousNote(wrappedNotify); got != "Your previous Codex notify is Devlets itself, so Devlets won't run it." {
+		t.Fatalf("note %q", got)
+	}
+}
+
 func TestHookOverWrappedDoesNotDuplicate(t *testing.T) {
 	wrapped := "model = \"gpt-5\"\n" + wrappedNotify + "[tui]\nx = 1\n"
 	p := codexHome(t, &wrapped)

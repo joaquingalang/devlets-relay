@@ -79,6 +79,9 @@ func PreviousNote(previous string) string {
 	if len(prev) == 0 {
 		return ""
 	}
+	if isOurs(previous) { // also the ChatGPT app's wrap around Devlets
+		return "Your previous Codex notify is Devlets itself, so Devlets won't run it."
+	}
 	r, name := checkArgv0(prev[0])
 	switch r {
 	case RefuseBatch:
@@ -123,7 +126,7 @@ func RunNotify(args []string, cfg *store.Config, now time.Time) error {
 	// Chain only when we were not started by a chain (RH13), and never to a
 	// batch file (S1, RH3). The Codex read below still runs in a chained call;
 	// readGap already stops repeats.
-	if cfg.Codex.Previous != nil && StartChain != nil && os.Getenv(chainedEnv) == "" {
+	if cfg.Codex.Previous != nil && StartChain != nil && os.Getenv(chainedEnv) == "" && !isOurs(*cfg.Codex.Previous) {
 		if prev := parseNotifyArgv(*cfg.Codex.Previous); len(prev) > 0 && chainOK(prev[0]) {
 			argv := append(append([]string(nil), prev...), args...)
 			_ = StartChain(argv, []string{chainedEnv + "=1"})

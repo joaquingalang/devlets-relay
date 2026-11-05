@@ -228,6 +228,12 @@ func Hook(devletsPath string) (previous string, err error) {
 // there was none (previous == ""). A notify the user changed since is left
 // alone.
 func Unhook(previous string) error {
+	// A previous that is Devlets itself (plain, or wrapped by the ChatGPT app) was saved by an
+	// older Relay, which didn't recognise the wrap; putting it back would leave Codex calling
+	// Devlets after unlink. Hook never saves one now; treat it as none.
+	if previous != "" && isOurs(previous) {
+		previous = ""
+	}
 	path, err := configPath()
 	if err != nil {
 		return err
