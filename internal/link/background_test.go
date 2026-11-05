@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/joaquingalang/devlets-relay/internal/schedule"
 	"github.com/joaquingalang/devlets-relay/internal/store"
@@ -164,7 +165,7 @@ func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
 	_ = store.SaveConfig(cfg)
 
 	var out bytes.Buffer
-	if OfferBackground(bufio.NewReader(strings.NewReader("n\n")), &out, e.opts(false), cfg) {
+	if OfferBackground(context.Background(), bufio.NewReader(strings.NewReader("n\n")), &out, e.opts(false), cfg) {
 		t.Fatal("a no must not turn it on")
 	}
 	if !strings.Contains(out.String(), "Turn this on? [Y/n]") {
@@ -175,7 +176,7 @@ func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
 		t.Fatal("the no was not remembered")
 	}
 	out.Reset()
-	if OfferBackground(bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg) || out.Len() != 0 {
+	if OfferBackground(context.Background(), bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg) || out.Len() != 0 {
 		t.Errorf("asked again: %q", out.String())
 	}
 }
@@ -187,7 +188,7 @@ func TestOfferYesSetsItUp(t *testing.T) {
 	cfg.Background.Declined, cfg.Background.Offered = false, false
 	_ = store.SaveConfig(cfg)
 	var out bytes.Buffer
-	if !OfferBackground(bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg) {
+	if !OfferBackground(context.Background(), bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg) {
 		t.Fatalf("not turned on: %s", out.String())
 	}
 	cfg, _ = store.LoadConfig()
@@ -205,7 +206,7 @@ func TestOfferNeverWithoutTerminal(t *testing.T) {
 	opts := e.opts(false)
 	opts.Terminal = false
 	var out bytes.Buffer
-	if OfferBackground(bufio.NewReader(strings.NewReader("y\n")), &out, opts, cfg) || out.Len() != 0 {
+	if OfferBackground(context.Background(), bufio.NewReader(strings.NewReader("y\n")), &out, opts, cfg) || out.Len() != 0 {
 		t.Errorf("asked without a terminal: %q", out.String())
 	}
 	if got, _ := store.LoadConfig(); got.Background.Declined || got.Background.Timer {
@@ -243,7 +244,7 @@ func TestOfferYesThatTurnsNothingOnIsStillOnlyAskedOnce(t *testing.T) {
 	schedule.Run = func(string, ...string) ([]byte, error) { return nil, schedule.ErrUnavailable }
 	schedule.RunInput = func([]byte, string, ...string) ([]byte, error) { return nil, schedule.ErrUnavailable }
 	var out bytes.Buffer
-	OfferBackground(bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg)
+	OfferBackground(context.Background(), bufio.NewReader(strings.NewReader("y\n")), &out, e.opts(false), cfg)
 	cfg, _ = store.LoadConfig()
 	if !cfg.Background.Offered {
 		t.Fatalf("a yes must be remembered as asked: %+v", cfg.Background)
@@ -279,5 +280,30 @@ func TestSetupNoIsRemembered(t *testing.T) {
 	cfg, _ = store.LoadConfig()
 	if !cfg.Background.Declined || !cfg.Background.Offered || NeedsOffer(cfg) {
 		t.Errorf("%+v", cfg.Background)
+	}
+}
+
+func TestOfferCancelledLeavesCursorShown(t *testing.T) {
+	e := setup(t)
+	linkWith(t, e, "y\ny\nn\n")
+	cfg, _ := store.LoadConfig()
+	cfg.Background.Declined, cfg.Background.Offered = false, false
+	_ = store.SaveConfig(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		OfferBackground(ctx, bufio.NewReader(strings.NewReader("")), &out, richOpts(e, "\r"), cfg)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("OfferBackground did not return after cancel")
+	}
+	s := out.String()
+	if hide := strings.LastIndex(s, "\x1b[?25l"); hide >= 0 && strings.LastIndex(s, "\x1b[?25h") < hide {
+		t.Errorf("cursor left hidden: %q", s)
 	}
 }

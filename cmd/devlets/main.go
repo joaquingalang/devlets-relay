@@ -261,7 +261,7 @@ func runUpdate(stdin io.Reader, stdout, stderr io.Writer) int {
 		err = ctx.Err()
 	}
 	if err != nil {
-		failTo(t, stderr, fmt.Sprintf("devlets update: %v\n", err))
+		failTo(t, stderr, updateErr(err))
 		return 1
 	}
 	if !newer {
@@ -286,7 +286,7 @@ func runUpdate(stdin io.Reader, stdout, stderr io.Writer) int {
 			clearProbeOff()
 			return 1
 		}
-		failTo(t, stderr, fmt.Sprintf("devlets update: %v\n", err))
+		failTo(t, stderr, updateErr(err))
 		return 1
 	}
 	if t.Rich {
@@ -325,7 +325,10 @@ func offerBackground(t *ui.Term, stdin io.Reader, stdout, stderr io.Writer) {
 		t = lookFor(stdout, false)
 		defer t.Restore()
 	}
-	link.OfferBackground(bufio.NewReader(stdin), stdout, link.Options{Terminal: true, UI: t, Keys: keysFor(stdin)}, cfg)
+	// Ctrl-C ends the spinner (and restores the cursor) instead of killing the process.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	link.OfferBackground(ctx, bufio.NewReader(stdin), stdout, link.Options{Terminal: true, UI: t, Keys: keysFor(stdin)}, cfg)
 }
 
 // offerTerminal says whether the offer may ask: stdin and stdout must both be
@@ -531,4 +534,13 @@ func runPush(args []string, stderr io.Writer) int {
 		return 1 // already logged by push.Run
 	}
 	return 0
+}
+
+// updateErr is the stderr line for a failed update; a Ctrl-C reads as a
+// cancel, not as "context canceled".
+func updateErr(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "Cancelled.\n"
+	}
+	return fmt.Sprintf("devlets update: %v\n", err)
 }

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -174,4 +175,44 @@ func (t *Term) Flash(lines []string) {
 	t.Sleep(150 * time.Millisecond)
 	fmt.Fprintf(t.Out, "\x1b[%dA", len(lines)+2)
 	t.box(lines, "")
+}
+
+// Clip cuts s to at most max visible columns, keeping escape sequences intact
+// and ending with "…" (and a style reset) when it had to cut.
+func Clip(s string, max int) string {
+	if max < 1 {
+		return ""
+	}
+	if utf8.RuneCountInString(escRe.ReplaceAllString(s, "")) <= max {
+		return s
+	}
+	var b strings.Builder
+	n := 0
+	for i := 0; i < len(s); {
+		if loc := escRe.FindStringIndex(s[i:]); loc != nil && loc[0] == 0 {
+			b.WriteString(s[i : i+loc[1]])
+			i += loc[1]
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if n >= max-1 {
+			break
+		}
+		b.WriteRune(r)
+		n++
+		i += size
+	}
+	b.WriteString("…\x1b[0m")
+	return b.String()
+}
+
+var escRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// Row prints a result line aligned with OK rows but without the tick.
+func (t *Term) Row(label, detail string) {
+	if !t.Rich {
+		t.Println(label + ": " + detail)
+		return
+	}
+	t.Println("    " + padRunes(label, 13) + " " + detail)
 }

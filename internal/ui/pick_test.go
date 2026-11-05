@@ -117,3 +117,31 @@ func TestChoose(t *testing.T) {
 		t.Fatalf("cursor not restored on cancel: %q", buf.String())
 	}
 }
+
+func assertNarrow(t *testing.T, out string, max int) {
+	t.Helper()
+	for _, l := range strings.FieldsFunc(strip(out), func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if n := len([]rune(l)); n > max {
+			t.Errorf("line of %d > %d: %q", n, max, l)
+		}
+	}
+}
+
+func TestPickersFitNarrowTerminal(t *testing.T) {
+	long := "adds to your status line (yours keeps working) and more words here"
+	tm, buf := pickTerm()
+	tm.Width = 50
+	Checklist(tm, BytesKeys([]byte("\r")), "Rings", []Item{{Label: "Claude Code", Detail: long, On: true}})
+	assertNarrow(t, buf.String(), 49)
+	tm, buf = pickTerm()
+	tm.Width = 50
+	Switch(tm, BytesKeys([]byte("\r")), "Background", []string{long + long}, true)
+	assertNarrow(t, buf.String(), 49)
+	tm, buf = pickTerm()
+	tm.Width = 50
+	Choose(tm, BytesKeys([]byte("\r")), "Pick", []string{long + long})
+	assertNarrow(t, buf.String(), 49)
+	if !strings.Contains(strip(buf.String()), "  › ") {
+		t.Errorf("no two-space indent: %q", strip(buf.String()))
+	}
+}

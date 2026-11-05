@@ -18,6 +18,12 @@ func (t *Term) Spin(ctx context.Context, msg string, work func()) bool {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				t.Printf("\x1b[?25h")
+				panic(r)
+			}
+		}()
 		work()
 	}()
 	t.Printf("\x1b[?25l")
@@ -26,7 +32,8 @@ func (t *Term) Spin(ctx context.Context, msg string, work func()) bool {
 	defer tick.Stop()
 	clear := func() { t.Printf("\r\x1b[2K") }
 	for i := 0; ; i++ {
-		t.Printf("\r  %s %s", t.Grey(250, spinFrames[i%len(spinFrames)]), msg)
+		// "  X " is 4 columns; keep the line under the width so it never wraps.
+		t.Printf("\r  %s %s", t.Grey(250, spinFrames[i%len(spinFrames)]), Clip(msg, t.Width-1-4))
 		select {
 		case <-done:
 			clear()

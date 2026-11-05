@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSpinnerShowsCursorOnCancel(t *testing.T) {
@@ -30,5 +31,34 @@ func TestSpinnerReturnsWhenWorkDone(t *testing.T) {
 	}
 	if !strings.HasSuffix(buf.String(), "\x1b[?25h") {
 		t.Errorf("cursor not shown: %q", buf.String())
+	}
+}
+
+func TestSpinnerFitsNarrowTerminal(t *testing.T) {
+	tm, buf, _ := richTerm(50)
+	msg := "Waiting for your phone…   " + tm.Dim("Ctrl-C stops waiting; the link stays")
+	tm.Spin(context.Background(), msg, func() { time.Sleep(250 * time.Millisecond) })
+	frames := strings.Split(strip(buf.String()), "\r")
+	seen := 0
+	for _, f := range frames {
+		if n := len([]rune(f)); n > 49 {
+			t.Errorf("frame of %d columns: %q", n, f)
+		}
+		if strings.Contains(f, "Waiting") {
+			seen++
+		}
+	}
+	if seen == 0 {
+		t.Error("no frames drawn")
+	}
+}
+
+func TestClipKeepsEscapes(t *testing.T) {
+	got := Clip("\x1b[2mabcdefghij\x1b[0m", 5)
+	if strip(got) != "abcd…" || !strings.HasSuffix(got, "\x1b[0m") {
+		t.Errorf("got %q", got)
+	}
+	if Clip("abc", 5) != "abc" {
+		t.Error("short string changed")
 	}
 }

@@ -32,7 +32,7 @@ func (f *frame) draw(lines []string) {
 		b.WriteString("\x1b[" + strconv.Itoa(f.lines) + "A")
 	}
 	for _, l := range lines {
-		b.WriteString("\r\x1b[2K" + l + "\r\n")
+		b.WriteString("\r\x1b[2K" + Clip("  "+l, f.t.Width-1) + "\r\n")
 	}
 	b.WriteString("\x1b[J")
 	f.t.Printf("%s", b.String())
@@ -137,7 +137,13 @@ func Checklist(t *Term, keys Keys, title string, items []Item) ([]bool, error) {
 // Switch asks an On/Off question and returns the choice on Enter.
 func Switch(t *Term, keys Keys, title string, body []string, on bool) (bool, error) {
 	render := func(hint bool) []string {
-		lines := append([]string{t.Bold(title)}, body...)
+		lines := []string{t.Bold(title)}
+		for _, b := range body {
+			if t.Rich {
+				b = "  " + b
+			}
+			lines = append(lines, b)
+		}
 		onDot, offDot := "○", "●"
 		if on {
 			onDot, offDot = "●", "○"

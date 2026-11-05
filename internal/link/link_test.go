@@ -1436,3 +1436,70 @@ func TestRichUnlink(t *testing.T) {
 		t.Errorf("box not deleted")
 	}
 }
+
+func TestQRIntactAtNarrowWidth(t *testing.T) {
+	count := func(w int) (n int, s string) {
+		e := setup(t)
+		e.phone("Pixel 8")
+		s = richRun(t, e, w, "\r\r", nil)
+		for _, l := range strings.Split(s, "\n") {
+			if tl := strings.Trim(l, " │"); len([]rune(tl)) >= 40 && strings.Trim(tl, "█▀▄ …") == "" {
+				if strings.Contains(l, "…") {
+					t.Errorf("width %d: QR row cut: %q", w, l)
+				}
+				n++
+			}
+		}
+		return
+	}
+	wide, _ := count(70)
+	narrow, s := count(50)
+	if narrow == 0 || narrow != wide {
+		t.Errorf("QR rows at 50 = %d, at 70 = %d:\n%s", narrow, wide, s)
+	}
+}
+
+func TestRichNoToolsUnboxedWhenNarrow(t *testing.T) {
+	e := setup(t)
+	o := richOpts(e, "")
+	o.UI.Width = 50
+	o.Detect = func() (bool, bool) { return false, false }
+	var out bytes.Buffer
+	_ = Run(context.Background(), strings.NewReader(""), &out, o)
+	s := out.String()
+	if strings.Contains(s, "…") || !strings.Contains(s, "https://developers.openai.com/codex/cli") || !strings.Contains(s, "https://code.claude.com/docs/en/setup") {
+		t.Errorf("install URLs cut:\n%s", s)
+	}
+}
+
+func TestUnlinkDeleteSurvivesCtrlC(t *testing.T) {
+	e := setup(t)
+	cfg := linkOnce(t, e)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	if err := Unlink(ctx, &out, Options{API: e.srv.URL}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !e.deleted(cfg.BoxID) || strings.Contains(out.String(), "Could not reach") {
+		t.Errorf("box not deleted after cancel: %s", out.String())
+	}
+}
+
+func TestBackgroundOffRowHasNoTick(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	s := richRun(t, e, 100, "\r\x1b[C\r\r", nil)
+	seen := false
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, "Background") && strings.Contains(l, "off") {
+			seen = true
+		}
+		if strings.Contains(l, "Background") && strings.Contains(l, "off") && strings.Contains(l, "✓") {
+			t.Errorf("tick beside off: %q", l)
+		}
+	}
+	if !seen {
+		t.Errorf("no Background off row:\n%s", s)
+	}
+}

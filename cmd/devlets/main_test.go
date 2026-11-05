@@ -342,3 +342,12 @@ func TestHookCommandsPrintNoNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateErrMapsCancel(t *testing.T) {
+	if got := updateErr(context.Canceled); got != "Cancelled.\n" {
+		t.Errorf("got %q", got)
+	}
+	if got := updateErr(errors.New("boom")); got != "devlets update: boom\n" {
+		t.Errorf("got %q", got)
+	}
+}

@@ -323,6 +323,9 @@ func printCode(t *ui.Term, link, code string) {
 	col := []string{"Scan this in the Devlets app", "", "Adding a meter?", "  Tap Next: scan the code", "",
 		"Otherwise:", "  Settings → Computers →", "  Link a computer", "", "Then tap Scan code.", "Or use your phone's camera."}
 	lines := []string{""}
+	// QR rows are never cut: a truncated code won't scan. When the box would
+	// not fit around them, the QR goes out unboxed and only the text is boxed.
+	bareQR := t.Width < qrW+10
 	if t.Width >= qrW+44 {
 		for i := 0; i < len(qr) || i < len(col); i++ {
 			l, c := "", ""
@@ -335,8 +338,15 @@ func printCode(t *ui.Term, link, code string) {
 			lines = append(lines, padRunes(l, qrW)+"     "+c)
 		}
 	} else {
-		lines = append(lines, qr...)
-		lines = append(lines, "")
+		if bareQR {
+			for _, l := range qr {
+				t.Println("  " + l)
+			}
+			lines = []string{""}
+		} else {
+			lines = append(lines, qr...)
+			lines = append(lines, "")
+		}
 		lines = append(lines, col...)
 	}
 	lines = append(lines, "", "Code "+spaced+" · it must match if your phone shows one", "⚠ Don't share or stream this. It opens your readings.")
@@ -416,7 +426,21 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	hasClaude, hasCodex := detect()
 	t := opts.term(out)
 	if t.Rich && !hasClaude && !hasCodex {
-		t.Box(strings.Split(msgNoTools, "\n"))
+		lines := strings.Split(msgNoTools, "\n")
+		longest := 0
+		for _, l := range lines {
+			if n := utf8.RuneCountInString(l); n > longest {
+				longest = n
+			}
+		}
+		if longest+6 > t.Width-4 {
+			// a box would cut the install URLs: print them whole instead
+			for _, l := range lines {
+				t.Println("  " + l)
+			}
+		} else {
+			t.Box(lines)
+		}
 		return ErrReported
 	}
 	if t.Rich {
@@ -620,7 +644,7 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 		if bgOn {
 			t.OK("Background", "on · every 15 minutes")
 		} else {
-			t.OK("Background", t.Dim("off"))
+			t.Row("Background", t.Dim("off"))
 		}
 		t.Println()
 		t.Steps(linkSteps, 2)
@@ -796,7 +820,11 @@ func CleanName(s string) string {
 // files. With strictDelete a failed DELETE (other than 404) stops everything
 // before any setting changes.
 func teardown(ctx context.Context, out io.Writer, cfg *store.Config, client *mailbox.Client, strictDelete bool) error {
-	if err := client.Delete(ctx, cfg.BoxID, cfg.WriteToken); err != nil && !errors.Is(err, mailbox.ErrGone) {
+	// A Ctrl-C only stops the spinner wait: the server delete gets its own
+	// short deadline so it is not cut off half way.
+	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer dcancel()
+	if err := client.Delete(dctx, cfg.BoxID, cfg.WriteToken); err != nil && !errors.Is(err, mailbox.ErrGone) {
 		if strictDelete {
 			return errors.New("could not reach Devlets to delete the old link; nothing was changed")
 		}
@@ -1137,7 +1165,7 @@ func NeedsOffer(cfg *store.Config) bool {
 // background checks existed. It never asks without a terminal. A no is
 // remembered (Declined) so it is not asked again; a yes runs Setup. It returns
 // whether the checks were turned on.
-func OfferBackground(r *bufio.Reader, out io.Writer, opts Options, cfg *store.Config) bool {
+func OfferBackground(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options, cfg *store.Config) bool {
 	if !opts.Terminal || !NeedsOffer(cfg) {
 		return false
 	}
@@ -1152,7 +1180,7 @@ func OfferBackground(r *bufio.Reader, out io.Writer, opts Options, cfg *store.Co
 		_ = store.SaveConfig(cfg)
 		return false
 	}
-	return runSetup(context.Background(), out, opts, cfg)
+	return runSetup(ctx, out, opts, cfg)
 }
 
 // runSetup is Setup with the executable and the client filled in.
