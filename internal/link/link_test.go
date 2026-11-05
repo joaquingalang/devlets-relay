@@ -1036,3 +1036,43 @@ func TestEveryHookFailingSaysNothingToLinkAndDeletesTheBox(t *testing.T) {
 		t.Errorf("config must be removed")
 	}
 }
+
+func TestStatusExplainsOldClaudeCode(t *testing.T) {
+	e := setup(t)
+	cfg := linkOnce(t, e)
+	cfg.Claude.Hooked = true
+	cfg.ClaudePath = "claude-fake"
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := claudeVersion
+	defer func() { claudeVersion = old }()
+	ver, ok := "2.1.200", true
+	calls := 0
+	claudeVersion = func(context.Context, string) (string, bool) { calls++; return ver, ok }
+
+	want := "Claude Code 2.1.200 is older than 2.1.316, so the background check cannot read its limits. Run claude update."
+	if s := statusText(t, time.Now()); !strings.Contains(s, want+"\n") {
+		t.Errorf("old Claude: want %q in:\n%s", want, s)
+	}
+	ver = "2.1.316"
+	if s := statusText(t, time.Now()); strings.Contains(s, "older than") {
+		t.Errorf("supported Claude must add no line:\n%s", s)
+	}
+	ok = false // cannot tell the version: say nothing
+	ver = "2.1.200"
+	if s := statusText(t, time.Now()); strings.Contains(s, "older than") {
+		t.Errorf("unknown version must add no line:\n%s", s)
+	}
+	// With a reading there is nothing to explain, so claude is not even run.
+	ok = true
+	st, _ := store.LoadState()
+	st.Reading.Tools = map[string]contract.Tool{"claude": {ReadAt: time.Now().UTC()}}
+	if err := store.SaveState(st); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	if s := statusText(t, time.Now()); strings.Contains(s, "older than") || calls != 0 {
+		t.Errorf("a reading means no note and no probe of the version (calls %d):\n%s", calls, s)
+	}
+}

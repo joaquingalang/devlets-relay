@@ -119,9 +119,13 @@ func ProbeEnv(base []string, saved []string, binDirs ...string) []string {
 	return out
 }
 
-// ClaudeVersionOK reports whether `claudePath --version` starts with a
-// semver of at least 2.1.316 (the first version that prints usage_report).
-func ClaudeVersionOK(ctx context.Context, claudePath string) bool {
+// MinClaudeVersion is the first Claude Code version that prints usage_report.
+const MinClaudeVersion = "2.1.316"
+
+// ClaudeVersion runs `claudePath --version` and returns the leading semver of
+// its output ("2.1.316 (Claude Code)" gives "2.1.316"). ok is false when it
+// cannot run or does not start with a three-part version.
+func ClaudeVersion(ctx context.Context, claudePath string) (version string, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claudePath, "--version")
@@ -131,36 +135,60 @@ func ClaudeVersionOK(ctx context.Context, claudePath string) bool {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Start(); err != nil {
-		return false
+		return "", false
 	}
 	stop := proc.Contain(cmd)
 	defer stop()
 	if err := cmd.Wait(); err != nil {
-		return false
+		return "", false
 	}
 	f := strings.Fields(out.String())
 	if len(f) == 0 {
+		return "", false
+	}
+	if _, ok := parseSemver(f[0]); !ok {
+		return "", false
+	}
+	return f[0], true
+}
+
+// VersionSupported reports whether v (a three-part semver) is at least
+// MinClaudeVersion.
+func VersionSupported(v string) bool {
+	got, ok := parseSemver(v)
+	min, _ := parseSemver(MinClaudeVersion)
+	if !ok {
 		return false
 	}
-	parts := strings.Split(f[0], ".")
-	if len(parts) != 3 {
-		return false
-	}
-	var v [3]int
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return false
-		}
-		v[i] = n
-	}
-	min := [3]int{2, 1, 316}
-	for i := range v {
-		if v[i] != min[i] {
-			return v[i] > min[i]
+	for i := range got {
+		if got[i] != min[i] {
+			return got[i] > min[i]
 		}
 	}
 	return true
+}
+
+func parseSemver(v string) ([3]int, bool) {
+	var n [3]int
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return n, false
+	}
+	for i, p := range parts {
+		x, err := strconv.Atoi(p)
+		if err != nil || x < 0 {
+			return n, false
+		}
+		n[i] = x
+	}
+	return n, true
+}
+
+// ClaudeVersionOK reports whether `claudePath --version` starts with a
+// semver of at least MinClaudeVersion.
+func ClaudeVersionOK(ctx context.Context, claudePath string) bool {
+	v, ok := ClaudeVersion(ctx, claudePath)
+	return ok && VersionSupported(v)
 }
 
 // ReadClaude runs the headless /usage probe and maps its two windows. On a

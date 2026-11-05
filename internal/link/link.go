@@ -28,6 +28,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/mailbox"
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/usage"
 )
 
 // Options are the flags of `devlets link`, plus test seams.
@@ -571,6 +572,9 @@ func Status(out io.Writer, now time.Time) error {
 		fmt.Fprintf(out, "%-12s hooked, %s\n", label+":", last)
 	}
 	tool("Claude Code", "claude", cfg.Claude)
+	if note := oldClaudeNote(cfg, st); note != "" {
+		fmt.Fprintf(out, "%-12s %s\n", "", note)
+	}
 	tool("Codex", "codex", cfg.Codex)
 	if cfg.Codex.Hooked && cfg.Codex.Previous != nil {
 		if note := codex.PreviousNote(*cfg.Codex.Previous); note != "" {
@@ -587,6 +591,28 @@ func Status(out io.Writer, now time.Time) error {
 		AfterStatus(out)
 	}
 	return nil
+}
+
+// claudeVersion is usage.ClaudeVersion; tests replace it.
+var claudeVersion = usage.ClaudeVersion
+
+// oldClaudeNote explains the missing Claude reading when the installed Claude
+// Code is older than the version the probe needs (the probe skips it silently).
+// It runs `claude --version` only when there is no reading to explain.
+func oldClaudeNote(cfg *store.Config, st *store.State) string {
+	if !cfg.Claude.Hooked || cfg.ClaudePath == "" {
+		return ""
+	}
+	if t, ok := st.Reading.Tools["claude"]; ok && !t.ReadAt.IsZero() {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	v, ok := claudeVersion(ctx, cfg.ClaudePath)
+	if !ok || usage.VersionSupported(v) {
+		return ""
+	}
+	return fmt.Sprintf("Claude Code %s is older than %s, so the background check cannot read its limits. Run claude update.", v, usage.MinClaudeVersion)
 }
 
 // writeBackground prints the Background, Probes and probe-off lines.
