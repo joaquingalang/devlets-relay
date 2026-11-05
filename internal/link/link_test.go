@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -117,7 +118,7 @@ func setup(t *testing.T) *env {
 	t.Cleanup(func() { schedule.Run, schedule.RunInput = oldRun, oldRunInput })
 	executable = func() (string, error) { return exe, nil }
 	readCodex = func(ctx context.Context) (contract.Tool, error) {
-		return contract.Tool{ReadAt: time.Now().UTC(), Windows: []contract.Window{{ID: "5h", UsedPercent: 7, ResetsAt: time.Now().Add(time.Hour).UTC()}}}, nil
+		return contract.Tool{ReadAt: time.Now().UTC(), Windows: []contract.Window{{ID: "5h", Minutes: 300, UsedPercent: 7, ResetsAt: time.Now().Add(time.Hour).UTC()}}}, nil
 	}
 	pollEvery = 10 * time.Millisecond
 	t.Cleanup(func() { executable, readCodex, pollEvery, waitingHook = oldExe, oldCodex, oldPoll, nil })
@@ -244,6 +245,15 @@ func TestLinkFlow(t *testing.T) {
 	}
 	if !strings.Contains(s, "or open it with your phone's camera\n") || strings.Contains(s, "camera:") {
 		t.Errorf("camera line missing")
+	}
+	if !strings.Contains(s, "Scan this code in the Devlets app (when adding a meter: Next: scan the code; otherwise Settings → Computers → Link a computer), then tap Scan code.\n") {
+		t.Errorf("scan line missing:\n%s", s)
+	}
+	if !strings.Contains(s, "Codex: 93% left") || !strings.Contains(s, "\nWaiting for your phone...\n") {
+		t.Errorf("meter line or waiting line missing:\n%s", s)
+	}
+	if strings.Contains(s, "\x1b") {
+		t.Error("plain output has an escape")
 	}
 	if !strings.HasSuffix(strings.TrimSpace(s), "✓ Linked to Pixel 8") {
 		t.Errorf("output must end with the success line:\n%s", s)
@@ -1210,5 +1220,160 @@ func TestKeysOpenFailFallsBack(t *testing.T) {
 	cfg, err := store.LoadConfig()
 	if err != nil || !cfg.Claude.Hooked || !cfg.Codex.Hooked {
 		t.Errorf("not linked as in TestLinkFlow: %+v %v", cfg, err)
+	}
+}
+
+// richRun links in the rich look at this width and returns the output with
+// escape sequences stripped.
+func richRun(t *testing.T, e *env, width int, keys string, mod func(*Options)) string {
+	t.Helper()
+	o := richOpts(e, keys)
+	o.UI.Width = width
+	if mod != nil {
+		mod(&o)
+	}
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	return richStrip(out.String())
+}
+
+var richEsc = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// richStrip drops escape sequences and keeps, on a line a spinner redrew with
+// carriage returns, only what was left showing.
+func richStrip(s string) string {
+	lines := strings.Split(richEsc.ReplaceAllString(s, ""), "\n")
+	for i, l := range lines {
+		parts := strings.Split(l, "\r")
+		lines[i] = ""
+		for _, p := range parts {
+			if strings.TrimSpace(p) != "" {
+				lines[i] = p
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestRichLinkScreens(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	s := richRun(t, e, 120, "\r\r", nil)
+	for _, want := range []string{"✓ Codex", "First reading", "Adding a meter?", "Settings → Computers →",
+		"Then tap Scan code.", "Or use your phone's camera.", "it must match if your phone shows one",
+		"Waiting for your phone…", "Ctrl-C stops waiting; the link stays"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q:\n%s", want, s)
+		}
+	}
+	inBox := false
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, "Linked to Pixel 8") && strings.Contains(l, "│") {
+			inBox = true
+		}
+	}
+	if !inBox {
+		t.Errorf("no success panel:\n%s", s)
+	}
+	for _, want := range []string{"every 15 minutes", "devlets status", "devlets unlink"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("panel lacks %q", want)
+		}
+	}
+}
+
+func TestQRStacksWhenNarrow(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	s := richRun(t, e, 70, "\r\r", nil)
+	lines := strings.Split(s, "\n")
+	lastQR, meter, from := -1, -1, -1
+	for i, l := range lines {
+		if from < 0 && strings.Contains(l, "✓ Hook up") {
+			from = i
+		}
+		if n := len([]rune(l)); from >= 0 && n > 70 {
+			t.Errorf("line %d is %d runes wide: %q", i, n, l)
+		}
+		if strings.ContainsAny(l, "█▀▄") && strings.Contains(l, "│") && !strings.Contains(l, "░") {
+			lastQR = i
+		}
+		if strings.Contains(l, "Adding a meter?") {
+			meter = i
+		}
+	}
+	if lastQR < 0 || meter < lastQR {
+		t.Errorf("text must come after the last QR row (qr %d, text %d):\n%s", lastQR, meter, s)
+	}
+}
+
+func TestQRSideBySideWhenWide(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	s := richRun(t, e, 140, "\r\r", nil)
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, "Scan this in the Devlets app") && !strings.ContainsAny(l, "█▀▄") {
+			t.Errorf("wide terminal should put the text beside the QR:\n%s", s)
+		}
+	}
+}
+
+func TestPhoneNameEscapesStripped(t *testing.T) {
+	e := setup(t)
+	e.phone("Evil\x1b[2JPhone")
+	o := richOpts(e, "\r\r")
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "\x1b[2J") {
+		t.Errorf("the phone's escape reached the terminal:\n%q", out.String())
+	}
+	if !strings.Contains(richStrip(out.String()), "Evil[2JPhone") {
+		t.Errorf("name missing:\n%s", richStrip(out.String()))
+	}
+}
+
+func TestRichBackgroundOffPanel(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	s := richRun(t, e, 120, "\r\x1b[C\r", nil) // switch to Off
+	if !strings.Contains(s, "Background checks are off: other tools won't update your phone.") {
+		t.Errorf("no off line:\n%s", s)
+	}
+	if strings.Contains(s, "OpenCode, the desktop apps") {
+		t.Errorf("claims checks every 15 minutes:\n%s", s)
+	}
+	if !strings.Contains(s, "waiting for the first reading") {
+		t.Errorf("Claude should wait for its first reading:\n%s", s)
+	}
+}
+
+func TestRichShowAgainSkipsToScan(t *testing.T) {
+	e := setup(t)
+	linkOnce(t, e)
+	e.lateHello("Pixel 9")
+	s := richRun(t, e, 120, "\r", nil)
+	if !strings.Contains(s, "Adding a meter?") || strings.Contains(s, "Asking Codex") || !strings.Contains(s, "✓ First reading") {
+		t.Errorf("show again goes to the scan step:\n%s", s)
+	}
+}
+
+func TestLinkPrintsNoPlainKeyRich(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	o := richOpts(e, "\r\r")
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := store.LoadConfig()
+	key, _ := crypto.UnB64(cfg.Key)
+	for name, secret := range map[string]string{"key": crypto.B64(key), "read token": crypto.ReadToken(key), "write token": cfg.WriteToken, "box id": cfg.BoxID} {
+		if strings.Contains(out.String(), secret) {
+			t.Errorf("link output contains the %s", name)
+		}
 	}
 }

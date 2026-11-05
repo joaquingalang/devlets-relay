@@ -73,6 +73,18 @@ func companionPath(exe string) string {
 // record. A step that cannot be done is reported and skipped; the rest still
 // goes ahead.
 func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, client *mailbox.Client) error {
+	return SetupWith(ctx, out, cfg, exe, client, Options{})
+}
+
+// Options are the optional extras of SetupWith.
+type Options struct {
+	// Spin runs work while showing msg (a spinner). Nil prints msg on a line
+	// and runs work, as Setup always has.
+	Spin func(msg string, work func())
+}
+
+// SetupWith is Setup with options.
+func SetupWith(ctx context.Context, out io.Writer, cfg *store.Config, exe string, client *mailbox.Client, opts Options) error {
 	if cfg.Claude.Hooked {
 		if p, ok := find("claude"); ok {
 			cfg.ClaudePath = p
@@ -155,8 +167,16 @@ func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, cl
 	}
 
 	if cfg.Background.Timer || cfg.Background.StopHook {
-		fmt.Fprintln(out, "Checking your limits once…")
-		_ = runTick(ctx, cfg, client, push.Force, time.Now())
+		spin := opts.Spin
+		if spin == nil {
+			spin = func(msg string, work func()) {
+				fmt.Fprintln(out, msg)
+				work()
+			}
+		}
+		spin("Checking your limits once…", func() {
+			_ = runTick(ctx, cfg, client, push.Force, time.Now())
+		})
 	}
 	return nil
 }

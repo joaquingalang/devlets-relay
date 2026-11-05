@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/joaquingalang/devlets-relay/internal/background"
 	"github.com/joaquingalang/devlets-relay/internal/claude"
@@ -273,8 +274,9 @@ func showAgain(ctx context.Context, out io.Writer, opts Options, cfg *store.Conf
 	if errors.Is(herr, mailbox.ErrGone) {
 		return removedFromPhone(out, cfg)
 	}
-	printCode(out, URL(cfg.BoxID, key), crypto.ConfirmCode(key))
-	err = waitHello(ctx, out, client, cfg.BoxID, cfg.WriteToken, key, baseline, opts.HelloTimeout)
+	t := opts.term(out)
+	printCode(t, URL(cfg.BoxID, key), crypto.ConfirmCode(key))
+	err = waitHello(ctx, t, client, cfg.BoxID, cfg.WriteToken, key, baseline, opts.HelloTimeout, cfg.Background.Timer || cfg.Background.StopHook)
 	if errors.Is(err, mailbox.ErrGone) {
 		return removedFromPhone(out, cfg)
 	}
@@ -292,18 +294,61 @@ func removedFromPhone(out io.Writer, cfg *store.Config) error {
 	return ErrReported
 }
 
-func printCode(out io.Writer, link, code string) {
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Scan this code in the Devlets app:")
-	fmt.Fprintln(out)
-	printQR(out, link)
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "or open it with your phone's camera")
-	fmt.Fprintln(out, "Don't share or stream the QR code or link: they open your readings.")
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "Code: %s %s (if your phone shows a code, it must match)\n", code[:3], code[3:])
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Waiting for your phone...")
+// printCode shows the QR and what to do with it. Plain keeps the old lines;
+// rich draws step 4 with the QR box (RL6).
+func printCode(t *ui.Term, link, code string) {
+	spaced := code[:3] + " " + code[3:]
+	if !t.Rich {
+		out := t.Out
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, "Scan this code in the Devlets app (when adding a meter: Next: scan the code; otherwise Settings → Computers → Link a computer), then tap Scan code.")
+		printQR(out, link)
+		fmt.Fprintln(out, "or open it with your phone's camera")
+		fmt.Fprintln(out, "Don't share or stream the QR code or link: they open your readings.")
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "Code: %s (if your phone shows a code, it must match)\n", spaced)
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, "Waiting for your phone...")
+		return
+	}
+	t.Println()
+	t.Steps(linkSteps, 3)
+	t.Println()
+	qr := qrLines(link)
+	qrW := 0
+	for _, l := range qr {
+		if n := utf8.RuneCountInString(l); n > qrW {
+			qrW = n
+		}
+	}
+	col := []string{"Scan this in the Devlets app", "", "Adding a meter?", "  Tap Next: scan the code", "",
+		"Otherwise:", "  Settings → Computers →", "  Link a computer", "", "Then tap Scan code.", "Or use your phone's camera."}
+	lines := []string{""}
+	if t.Width >= qrW+44 {
+		for i := 0; i < len(qr) || i < len(col); i++ {
+			l, c := "", ""
+			if i < len(qr) {
+				l = qr[i]
+			}
+			if i < len(col) {
+				c = col[i]
+			}
+			lines = append(lines, padRunes(l, qrW)+"     "+c)
+		}
+	} else {
+		lines = append(lines, qr...)
+		lines = append(lines, "")
+		lines = append(lines, col...)
+	}
+	lines = append(lines, "", "Code "+spaced+" · it must match if your phone shows one", "⚠ Don't share or stream this. It opens your readings.")
+	t.Box(lines)
+}
+
+func padRunes(s string, n int) string {
+	if d := n - utf8.RuneCountInString(s); d > 0 {
+		return s + strings.Repeat(" ", d)
+	}
+	return s
 }
 
 var linkSteps = []string{"Tools", "Hook up", "First reading", "Scan"}
@@ -398,14 +443,36 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 
 	// 1. read Codex first, before anything changes
 	var codexTool *contract.Tool
+	if t.Rich {
+		t.Println()
+		t.Steps(linkSteps, 1)
+		t.Println()
+	}
 	if wantCodex {
 		cctx, cancel := context.WithTimeout(ctx, codexTimeout)
-		t, err := readCodex(cctx)
-		cancel()
-		if err != nil {
-			fmt.Fprintln(out, "Could not read Codex usage yet. The next Codex reply will add it.")
+		type result struct {
+			tool contract.Tool
+			err  error
+		}
+		ch := make(chan result, 1)
+		read := func() {
+			ct, err := readCodex(cctx)
+			ch <- result{ct, err}
+		}
+		var res result
+		if !t.Rich {
+			read()
+			res = <-ch
+		} else if t.Spin(cctx, "Asking Codex for your limits…", read) {
+			res = <-ch
 		} else {
-			codexTool = &t
+			res.err = cctx.Err()
+		}
+		cancel()
+		if res.err != nil {
+			t.Fail("Could not read Codex usage yet. The next Codex reply will add it.")
+		} else {
+			codexTool = &res.tool
 		}
 	}
 
@@ -433,7 +500,7 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	if wantClaude && !cfg.Claude.Hooked {
 		prev, err := claude.Hook(exe)
 		if err != nil {
-			fmt.Fprintf(out, "Could not change the Claude Code settings: %v\nSkipping Claude Code.\n", err)
+			t.Fail(fmt.Sprintf("Could not change the Claude Code settings: %v\nSkipping Claude Code.", err))
 		} else {
 			cfg.Claude = store.Hook{Hooked: true}
 			if prev != nil {
@@ -444,26 +511,46 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 				// the saved previous would be lost: put the settings back now
 				_ = claude.Unhook(prev)
 				cfg.Claude = store.Hook{}
-				fmt.Fprintln(out, "Could not save the Claude Code hook record. Skipping Claude Code.")
+				t.Fail("Could not save the Claude Code hook record. Skipping Claude Code.")
+			} else if t.Rich {
+				detail := "hooked"
+				if prev != nil {
+					detail = "hooked · your current status line still runs"
+				}
+				t.OK("Claude Code", detail)
 			}
 		}
 	}
 	if wantCodex && !cfg.Codex.Hooked {
 		prev, err := codex.Hook(exe)
 		if err != nil {
-			fmt.Fprintf(out, "Could not change the Codex config: %v\nSkipping Codex.\n", err)
+			t.Fail(fmt.Sprintf("Could not change the Codex config: %v\nSkipping Codex.", err))
 		} else {
 			cfg.Codex = store.Hook{Hooked: true}
 			if prev != "" {
 				cfg.Codex.Previous = &prev
 			}
-			if note := codex.PreviousNote(prev); note != "" {
-				fmt.Fprintln(out, note)
-			}
+			note := codex.PreviousNote(prev)
 			if err := store.SaveConfig(cfg); err != nil {
 				_ = codex.Unhook(prev)
 				cfg.Codex = store.Hook{}
-				fmt.Fprintln(out, "Could not save the Codex hook record. Skipping Codex.")
+				if note != "" {
+					t.Println(note)
+				}
+				t.Fail("Could not save the Codex hook record. Skipping Codex.")
+			} else if !t.Rich {
+				if note != "" {
+					t.Println(note)
+				}
+			} else {
+				detail := "hooked"
+				if prev != "" && note == "" {
+					detail = "hooked · your previous notify still runs"
+				}
+				t.OK("Codex", detail)
+				if note != "" {
+					t.Println("    " + t.Dim(note))
+				}
 			}
 		}
 	}
@@ -497,16 +584,32 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	// would hit the server's one-a-minute limit.
 	cfg.Background.Offered = true
 	if wantBackground {
-		if err := background.Setup(ctx, out, cfg, exe, client); err != nil {
-			fmt.Fprintln(out, err)
+		bo := background.Options{}
+		if t.Rich {
+			bo.Spin = func(msg string, work func()) { t.Spin(ctx, msg, work) }
+		}
+		if err := background.SetupWith(ctx, out, cfg, exe, client, bo); err != nil {
+			t.Fail(err.Error())
 		}
 	} else {
 		cfg.Background.Declined = true
 		_ = store.SaveConfig(cfg)
 	}
+	bgOn := cfg.Background.Timer || cfg.Background.StopHook
+	if t.Rich {
+		if bgOn {
+			t.OK("Background", "on · every 15 minutes")
+		} else {
+			t.OK("Background", t.Dim("off"))
+		}
+		t.Println()
+		t.Steps(linkSteps, 2)
+		t.Println()
+	}
 	if cur, err := store.LoadState(); err == nil {
 		st = cur
 	}
+	printMeters(t, st, cfg, time.Now())
 	if st.LastPush.At.IsZero() {
 		// nothing sent it (no background, or it failed or had nothing to send)
 		if len(st.Reading.Tools) > 0 {
@@ -527,17 +630,59 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	}
 
 	// 5. the code, then wait for the phone
-	printCode(out, URL(boxID, key), crypto.ConfirmCode(key))
-	err = waitHello(ctx, out, client, boxID, writeToken, key, nil, opts.HelloTimeout)
+	printCode(t, URL(boxID, key), crypto.ConfirmCode(key))
+	err = waitHello(ctx, t, client, boxID, writeToken, key, nil, opts.HelloTimeout, cfg.Background.Timer || cfg.Background.StopHook)
 	if errors.Is(err, mailbox.ErrGone) {
 		return errors.New("this link was deleted. Run devlets link to start again")
 	}
 	return err
 }
 
+// printMeters shows one line per hooked tool, as the phone will: from the
+// saved reading, or waiting when the tool has none yet (RL8).
+func printMeters(t *ui.Term, st *store.State, cfg *store.Config, now time.Time) {
+	for _, name := range []string{"claude", "codex"} {
+		if (name == "claude" && !cfg.Claude.Hooked) || (name == "codex" && !cfg.Codex.Hooked) {
+			continue
+		}
+		var tool *contract.Tool
+		if v, ok := st.Reading.Tools[name]; ok {
+			tool = &v
+		}
+		m := ui.PickWindow(name, tool, now)
+		hint := m.Waiting && name == "claude" && m.WaitText == "waiting for the first reading"
+		if t.Rich {
+			t.Println("  " + t.Meter(m, now))
+			if hint { // on its own line so a narrow terminal still fits
+				t.Println("            " + t.Dim("Send Claude Code any message."))
+			}
+		} else {
+			if hint {
+				m.WaitText += ". Send Claude Code any message."
+			}
+			t.Println(t.Meter(m, now))
+		}
+	}
+	if t.Rich {
+		t.Println()
+	}
+}
+
+// successPanel is RL9's panel; phone has been through cleanName.
+func successPanel(phone string, bgOn bool) []string {
+	timing := "OpenCode, the desktop apps and the cloud: every 15 minutes."
+	if !bgOn {
+		timing = "Background checks are off: other tools won't update your phone."
+	}
+	return []string{"", "✓  Linked to " + phone, "",
+		"Claude Code and Codex update your phone right after a reply.", timing, "",
+		"devlets status    see the last reading", "devlets unlink    stop and restore your settings", ""}
+}
+
 // waitHello polls for the phone's hello. A hello equal to baseline is an old
-// one and is ignored.
-func waitHello(ctx context.Context, out io.Writer, client *mailbox.Client, boxID, writeToken string, key []byte, baseline *crypto.Envelope, timeout time.Duration) error {
+// one and is ignored. Rich shows a spinner and the success panel; plain keeps
+// the one line.
+func waitHello(ctx context.Context, t *ui.Term, client *mailbox.Client, boxID, writeToken string, key []byte, baseline *crypto.Envelope, timeout time.Duration, bgOn bool) error {
 	if timeout <= 0 {
 		timeout = defaultWait
 	}
@@ -546,13 +691,51 @@ func waitHello(ctx context.Context, out io.Writer, client *mailbox.Client, boxID
 	if waitingHook != nil {
 		waitingHook()
 	}
+	if !t.Rich {
+		phone, err := pollHello(wctx, client, boxID, writeToken, key, baseline)
+		return finishWait(t, phone, err, bgOn)
+	}
+	var (
+		phone string
+		err   error
+	)
+	finished := make(chan struct{})
+	work := func() {
+		defer close(finished)
+		phone, err = pollHello(wctx, client, boxID, writeToken, key, baseline)
+	}
+	t.Spin(wctx, "Waiting for your phone…   "+t.Dim("Ctrl-C stops waiting; the link stays"), work)
+	<-finished // the poll ends with wctx, so this is prompt
+	return finishWait(t, phone, err, bgOn)
+}
+
+func finishWait(t *ui.Term, phone string, err error, bgOn bool) error {
+	switch {
+	case err == nil:
+		if t.Rich {
+			t.Println()
+			t.Flash(successPanel(phone, bgOn))
+		} else {
+			t.Println("✓ Linked to " + phone)
+		}
+		return nil
+	case errors.Is(err, mailbox.ErrGone):
+		return mailbox.ErrGone
+	}
+	t.Println(msgShowAgain) // timeout or Ctrl-C: the link stays
+	return ErrReported
+}
+
+// pollHello returns the phone's (cleaned) name once its hello arrives, or
+// ErrGone, or ctx's error.
+func pollHello(wctx context.Context, client *mailbox.Client, boxID, writeToken string, key []byte, baseline *crypto.Envelope) (string, error) {
 	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()
 	for {
 		env, err := client.Hello(wctx, boxID, writeToken)
 		switch {
 		case errors.Is(err, mailbox.ErrGone):
-			return mailbox.ErrGone
+			return "", mailbox.ErrGone
 		case err == nil && env != nil && !(baseline != nil && *env == *baseline):
 			if pt, err := crypto.Open(key, boxID, *env); err == nil {
 				var h struct {
@@ -561,15 +744,13 @@ func waitHello(ctx context.Context, out io.Writer, client *mailbox.Client, boxID
 				// only a hello that names a phone counts: a reading the server
 				// reflects back opens too, but has no phone (RH1)
 				if json.Unmarshal(pt, &h) == nil && cleanName(h.Phone) != "" {
-					fmt.Fprintf(out, "✓ Linked to %s\n", cleanName(h.Phone))
-					return nil
+					return cleanName(h.Phone), nil
 				}
 			}
 		}
 		select {
 		case <-wctx.Done():
-			fmt.Fprintln(out, msgShowAgain) // timeout or Ctrl-C: the link stays
-			return ErrReported
+			return "", wctx.Err()
 		case <-tick.C:
 		}
 	}
