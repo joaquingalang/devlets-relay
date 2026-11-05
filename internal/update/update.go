@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joaquingalang/devlets-relay/internal/proc"
 	"github.com/joaquingalang/devlets-relay/internal/store"
 )
 
@@ -47,6 +49,25 @@ var (
 
 // companionName is the windowless binary the Windows scheduled task runs.
 const companionName = "devletsw.exe"
+
+// CompanionError means the main binary was replaced but devletsw.exe was not.
+// The scheduled task keeps running the old helper until a later update or
+// setup heals it (HealCompanion).
+type CompanionError struct{ Err error }
+
+func (e *CompanionError) Error() string {
+	return "devletsw.exe, the background helper, could not be replaced: " + e.Err.Error()
+}
+
+func (e *CompanionError) Unwrap() error { return e.Err }
+
+// Seams for tests.
+var (
+	// companionVersion runs `<path> version` and returns what it prints.
+	companionVersion = runVersion
+	// retryDelay is the wait between attempts to replace a locked companion.
+	retryDelay = 2 * time.Second
+)
 
 // ErrNotPinned means getdevlets.com does not pin the running version.
 var ErrNotPinned = errors.New("Run devlets update first")
@@ -254,9 +275,82 @@ func Apply(ctx context.Context) error {
 		return err
 	}
 	if comp != nil {
-		return replace(filepath.Join(filepath.Dir(exe), companionName), comp)
+		if err := replaceRetry(filepath.Join(filepath.Dir(exe), companionName), comp); err != nil {
+			return &CompanionError{Err: err}
+		}
 	}
 	return nil
+}
+
+// replaceRetry is replace, tried three times: the scheduled task may be
+// mid-tick and holding the file. A running .exe can still be renamed aside,
+// so a failure here is rare and usually brief.
+func replaceRetry(exe string, bin []byte) (err error) {
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			time.Sleep(retryDelay)
+		}
+		if err = replace(exe, bin); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// runVersion runs `path version` with no console window and returns its
+// trimmed stdout. devletsw.exe has no console, but a pipe still carries it.
+func runVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "version")
+	proc.Prepare(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// HealCompanion makes devletsw.exe match the main binary (Windows only). It
+// does nothing when the companion is missing (setup fetches it) or already
+// reports the main binary's version. Otherwise, including when it cannot run
+// at all, it is replaced through the same pinned and checksummed path the
+// update uses. It reports whether it replaced the companion; ErrNotPinned
+// means getdevlets.com does not pin the main version yet.
+//
+// It also runs from devletsw.exe itself (the tick): then the main binary's
+// version is asked of devlets.exe, and the running companion's own is Current.
+func HealCompanion(ctx context.Context) (bool, error) {
+	if runtime.GOOS != "windows" || Current == "dev" {
+		return false, nil
+	}
+	exe, err := ExePath()
+	if err != nil {
+		return false, nil
+	}
+	dir := filepath.Dir(exe)
+	dst := filepath.Join(dir, companionName)
+	if _, err := os.Stat(dst); err != nil {
+		return false, nil
+	}
+	want, have := Current, ""
+	if strings.EqualFold(filepath.Base(exe), companionName) {
+		have = Current
+		w, err := companionVersion(filepath.Join(dir, "devlets.exe"))
+		if err != nil || w == "" {
+			return false, nil // cannot tell what the main binary is: leave it
+		}
+		want = w
+	} else if v, err := companionVersion(dst); err == nil {
+		have = v
+	}
+	if have == want {
+		return false, nil
+	}
+	if err := fetchCompanionFor(ctx, want); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // fetchVerified downloads the archive for version from release r and checks
@@ -308,6 +402,13 @@ func fetchVerified(ctx context.Context, r *release, version string) (name string
 // missing (Windows only; elsewhere it does nothing). It refuses unless
 // getdevlets.com pins exactly Current, and uses the same checks as Apply.
 func FetchCompanion(ctx context.Context) error {
+	return fetchCompanionFor(ctx, Current)
+}
+
+// fetchCompanionFor is FetchCompanion for any version the site pins as the
+// latest release; the file is swapped in with replace, so a running or
+// existing devletsw.exe is renamed aside rather than overwritten.
+func fetchCompanionFor(ctx context.Context, version string) error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
@@ -315,17 +416,17 @@ func FetchCompanion(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if pinned != Current {
+	if pinned != version {
 		return ErrNotPinned
 	}
 	r, err := latestRelease(ctx)
 	if err != nil {
 		return err
 	}
-	if strings.TrimPrefix(r.Tag, "v") != Current {
+	if strings.TrimPrefix(r.Tag, "v") != version {
 		return ErrNotPinned
 	}
-	name, archive, err := fetchVerified(ctx, r, Current)
+	name, archive, err := fetchVerified(ctx, r, version)
 	if err != nil {
 		return err
 	}
@@ -337,16 +438,7 @@ func FetchCompanion(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	dst := filepath.Join(filepath.Dir(exe), companionName)
-	next := dst + ".new"
-	if err := os.WriteFile(next, comp, 0o755); err != nil {
-		return err
-	}
-	if err := os.Rename(next, dst); err != nil {
-		os.Remove(next)
-		return err
-	}
-	return nil
+	return replaceRetry(filepath.Join(filepath.Dir(exe), companionName), comp)
 }
 
 func verify(sums []byte, name string, archive []byte) error {

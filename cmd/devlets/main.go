@@ -121,6 +121,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "devlets status: %v\n", err)
 			return 1
 		}
+		healHelper(stdout, false)
 		return 0
 	case "unlink":
 		link.Version = version
@@ -164,11 +165,31 @@ func statusNotice(out io.Writer) {
 	update.Notice(out, time.Now())
 }
 
-// updateCheck and updateApply are update.Check and update.Apply; tests replace them.
+// updateCheck, updateApply and healCompanion are the update package's; tests
+// replace them.
 var (
-	updateCheck = update.Check
-	updateApply = update.Apply
+	updateCheck   = update.Check
+	updateApply   = update.Apply
+	healCompanion = update.HealCompanion
 )
+
+// healHelper replaces an out-of-date devletsw.exe (Windows only; elsewhere
+// HealCompanion does nothing) and says so. A getdevlets.com that does not pin
+// this version yet is not worth a line unless loud is set (devlets update).
+// It returns false when the helper is stale and could not be fixed.
+func healHelper(w io.Writer, loud bool) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	healed, err := healCompanion(ctx)
+	switch {
+	case err == nil && healed:
+		fmt.Fprintln(w, "Replaced the out-of-date background helper (devletsw.exe).")
+	case err != nil && (loud || !errors.Is(err, update.ErrNotPinned)):
+		fmt.Fprintf(w, "The background helper (devletsw.exe) is out of date and could not be replaced: %v\nRun devlets update again in a minute, or devlets setup.\n", err)
+		return false
+	}
+	return true
+}
 
 // runUpdate is `devlets update`. The one-time background offer comes only
 // when already up to date: after an update the new version offers it, and an
@@ -189,10 +210,20 @@ func runUpdate(stdin io.Reader, stdout, stderr io.Writer) int {
 	if !newer {
 		fmt.Fprintf(stdout, "devlets %s is up to date.\n", version)
 		clearProbeOff()
+		if !healHelper(stderr, true) {
+			return 1
+		}
 		offerBackground(stdin, stdout, stderr)
 		return 0
 	}
 	if err := updateApply(ctx); err != nil {
+		var ce *update.CompanionError
+		if errors.As(err, &ce) {
+			// The main binary is new; only the helper is stale.
+			fmt.Fprintf(stderr, "devlets update: devlets is now %s, but %v\nThe 15-minute check may be running. Run devlets update again in a minute, or devlets setup, and it will be replaced.\n", latest, ce)
+			clearProbeOff()
+			return 1
+		}
 		fmt.Fprintf(stderr, "devlets update: %v\n", err)
 		return 1
 	}
@@ -362,10 +393,23 @@ func runTick(stderr io.Writer) int {
 	client := &mailbox.Client{Base: apiBase(cfg), Version: version}
 	ctx, cancel := context.WithTimeout(context.Background(), tick.Timeout)
 	defer cancel()
-	if err := tick.Run(ctx, cfg, client, push.Timer, time.Now()); err != nil {
+	err = tick.Run(ctx, cfg, client, push.Timer, time.Now())
+	// After the check, so a slow download never delays it: a stale helper
+	// (a half-failed update) replaces itself, and the next tick runs new code.
+	if _, herr := healTickHelper(); herr != nil && !errors.Is(herr, update.ErrNotPinned) {
+		fmt.Fprintf(stderr, "devlets tick: could not refresh devletsw.exe: %v\n", herr)
+	}
+	if err != nil {
 		return 1 // already logged by push.Run
 	}
 	return 0
+}
+
+// healTickHelper is the tick's bounded HealCompanion.
+func healTickHelper() (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return healCompanion(ctx)
 }
 
 // runPush is `devlets push [--read-codex] [--probe-claude]`. It prints nothing

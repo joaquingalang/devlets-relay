@@ -252,3 +252,45 @@ func TestSetupNoStopHookWithoutClaudePath(t *testing.T) {
 		t.Error("Stop hook installed without a claude path")
 	}
 }
+
+// An existing devletsw.exe is checked against the main binary on every setup;
+// a stale one is refreshed, and a failed refresh still installs the timer.
+func TestSetupHealsPresentCompanionOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only")
+	}
+	f := use(t)
+	oh := healCompanion
+	t.Cleanup(func() { healCompanion = oh })
+	var heals int
+	var healed bool
+	var healErr error
+	healCompanion = func(context.Context) (bool, error) { heals++; return healed, healErr }
+
+	exe := filepath.Join(t.TempDir(), "devlets.exe")
+	if err := os.WriteFile(companionPath(exe), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func() string {
+		var out bytes.Buffer
+		if err := Setup(context.Background(), &out, linked(t), exe, nil); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if s := run(); heals != 1 || f.fetches != 0 || strings.Contains(s, "helper") {
+		t.Errorf("current helper: heals %d, fetches %d, out %q", heals, f.fetches, s)
+	}
+	healed = true
+	if s := run(); !strings.Contains(s, "Refreshed the background helper") {
+		t.Errorf("out %q", s)
+	}
+	healed, healErr = false, errors.New("access denied")
+	installs := f.installs
+	if s := run(); !strings.Contains(s, "Could not refresh the background helper") || !strings.Contains(s, "access denied") {
+		t.Errorf("out %q", s)
+	}
+	if f.installs != installs+1 {
+		t.Error("a stale helper must not stop the timer from being installed")
+	}
+}

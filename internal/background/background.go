@@ -42,6 +42,7 @@ var (
 	hookStop       = claude.HookStop
 	unhookStop     = claude.UnhookStop
 	fetchCompanion = update.FetchCompanion
+	healCompanion  = update.HealCompanion
 	find           = usage.Find
 	runTick        = tick.Run
 )
@@ -79,7 +80,15 @@ func Setup(ctx context.Context, out io.Writer, cfg *store.Config, exe string, cl
 
 	timerOK := true
 	if runtime.GOOS == "windows" {
-		if _, err := os.Stat(companionPath(exe)); err != nil {
+		if _, err := os.Stat(companionPath(exe)); err == nil {
+			// Present: make sure it is the main binary's version. The timer
+			// is installed either way; a stale helper only runs older code.
+			if healed, herr := healCompanion(ctx); herr != nil {
+				fmt.Fprintf(out, "Could not refresh the background helper (devletsw.exe), which is out of date: %v\n", herr)
+			} else if healed {
+				fmt.Fprintln(out, "Refreshed the background helper (devletsw.exe).")
+			}
+		} else {
 			if ferr := fetchCompanion(ctx); ferr != nil {
 				timerOK = false
 				if errors.Is(ferr, update.ErrNotPinned) {

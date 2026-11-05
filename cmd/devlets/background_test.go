@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/mailbox/mailboxtest"
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/update"
 )
 
 // oldLink saves a link made before the background checks existed.
@@ -197,5 +199,70 @@ func TestUpdateUpToDateOffersAndClearsProbeOff(t *testing.T) {
 	}
 	if mustLoad(t).ClaudeProbeOff {
 		t.Fatal("the guard stayed on")
+	}
+}
+
+func fakeHeal(t *testing.T, healed bool, err error) *int {
+	t.Helper()
+	old := healCompanion
+	calls := 0
+	healCompanion = func(context.Context) (bool, error) { calls++; return healed, err }
+	t.Cleanup(func() { healCompanion = old })
+	return &calls
+}
+
+// The main binary was replaced and the helper was not: say exactly that, and
+// point at the fix, instead of a bare "update failed".
+func TestUpdateHalfFailedIsHonest(t *testing.T) {
+	oldLink(t)
+	fakeUpdateCheck(t, true)
+	updateApply = func(context.Context) error {
+		return &update.CompanionError{Err: errors.New("access denied")}
+	}
+	var out, errb bytes.Buffer
+	if code := runUpdate(strings.NewReader(""), &out, &errb); code != 1 {
+		t.Fatalf("code %d", code)
+	}
+	for _, want := range []string{"devlets is now 1.1.0", "devletsw.exe", "access denied", "devlets update again", "devlets setup"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("message lacks %q:\n%s", want, errb.String())
+		}
+	}
+	if strings.Contains(out.String(), "Updated devlets") {
+		t.Errorf("claimed a full update:\n%s", out.String())
+	}
+}
+
+// A rerun must not say "up to date" and stop while the helper is stale.
+func TestUpdateUpToDateHealsStaleHelper(t *testing.T) {
+	oldLink(t)
+	fakeUpdateCheck(t, false)
+	calls := fakeHeal(t, true, nil)
+	var out, errb bytes.Buffer
+	if code := runUpdate(strings.NewReader(""), &out, &errb); code != 0 || *calls != 1 {
+		t.Fatalf("code %d, heals %d", code, *calls)
+	}
+	if !strings.Contains(errb.String(), "Replaced the out-of-date background helper") {
+		t.Errorf("did not say so:\n%s", errb.String())
+	}
+
+	fakeHeal(t, false, errors.New("access denied"))
+	out.Reset()
+	errb.Reset()
+	if code := runUpdate(strings.NewReader(""), &out, &errb); code != 1 {
+		t.Fatalf("a helper that cannot be replaced must fail, code %d", code)
+	}
+	if !strings.Contains(errb.String(), "could not be replaced: access denied") {
+		t.Errorf("message:\n%s", errb.String())
+	}
+}
+
+func TestUpdateUpToDateWithCurrentHelperIsQuiet(t *testing.T) {
+	oldLink(t)
+	fakeUpdateCheck(t, false)
+	fakeHeal(t, false, nil)
+	var out, errb bytes.Buffer
+	if code := runUpdate(strings.NewReader(""), &out, &errb); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
 }

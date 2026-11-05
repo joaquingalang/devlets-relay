@@ -117,7 +117,7 @@ Run `devlets setup` to turn them on (it asks before changing anything), or answe
 
 ### Updates
 
-`devlets status` and the background checks tell you about a newer release; on most commands the notice is a line at the end of the output. Without background checks, `devlets status` asks at most once a week. `devlets update` installs a release only when it matches the version and SHA-256 hashes that getdevlets.com publishes for it, so a tampered GitHub release can't install itself. Right after a new release, it may say the version isn't confirmed yet; try again later.
+`devlets status` and the background checks tell you about a newer release; on most commands the notice is a line at the end of the output. Without background checks, `devlets status` asks at most once a week. `devlets update` installs a release only when it matches the version and SHA-256 hashes that getdevlets.com publishes for it, so a tampered GitHub release can't install itself. Right after a new release, it may say the version isn't confirmed yet; try again later. On Windows, `devlets update` also replaces the windowless helper (`devletsw.exe`) that the background timer runs. If that one step fails (for example while a check is running), it says so; `devlets update`, `devlets setup`, `devlets status` and the next check all notice an out-of-date helper and replace it.
 
 ## Codex and command shells (Windows)
 

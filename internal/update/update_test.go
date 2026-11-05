@@ -478,3 +478,156 @@ func TestCachedNotice(t *testing.T) {
 		t.Errorf("dev build printed %q", out.String())
 	}
 }
+
+// versionFromFile fakes `devletsw.exe version`: the test companions hold their
+// version as their content, and a file that is not a version cannot "run".
+func versionFromFile(t *testing.T) {
+	t.Helper()
+	old, oldDelay := companionVersion, retryDelay
+	companionVersion = func(path string) (string, error) {
+		b, err := os.ReadFile(path)
+		if err != nil || strings.HasPrefix(string(b), "CORRUPT") {
+			return "", errors.New("cannot run")
+		}
+		return string(b), nil
+	}
+	retryDelay = 0
+	t.Cleanup(func() { companionVersion, retryDelay = old, oldDelay })
+}
+
+func healSetup(t *testing.T, companion string) (exe string) {
+	t.Helper()
+	windowsOnly(t)
+	versionFromFile(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "0.3.1"})
+	srv := fakeRelease(t, "v0.3.1", a, a)
+	exe = setup(t, srv, "0.3.1")
+	if companion != "" {
+		if err := os.WriteFile(companionPath(exe), []byte(companion), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return exe
+}
+
+func TestHealCompanionRefetchesStale(t *testing.T) {
+	for _, stale := range []string{"0.3.0", "CORRUPT"} {
+		exe := healSetup(t, stale)
+		healed, err := HealCompanion(context.Background())
+		if err != nil || !healed {
+			t.Fatalf("%s: healed %v, err %v", stale, healed, err)
+		}
+		if got, _ := os.ReadFile(companionPath(exe)); string(got) != "0.3.1" {
+			t.Errorf("%s: devletsw.exe = %q", stale, got)
+		}
+		if got, _ := os.ReadFile(exe); string(got) != "OLD" {
+			t.Errorf("%s: devlets.exe touched: %q", stale, got)
+		}
+		CleanupOld()
+		if entries, _ := os.ReadDir(filepath.Dir(exe)); len(entries) != 2 {
+			t.Errorf("%s: leftover files: %v", stale, entries)
+		}
+	}
+}
+
+func TestHealCompanionCurrentDoesNothing(t *testing.T) {
+	exe := healSetup(t, "0.3.1")
+	// An unreachable server proves nothing is fetched.
+	BaseURL, ManifestURL = "http://127.0.0.1:1", "http://127.0.0.1:1/m"
+	healed, err := HealCompanion(context.Background())
+	if err != nil || healed {
+		t.Fatalf("healed %v, err %v", healed, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(exe)); len(entries) != 2 {
+		t.Errorf("files changed: %v", entries)
+	}
+}
+
+func TestHealCompanionMissingOrDevDoesNothing(t *testing.T) {
+	exe := healSetup(t, "")
+	if healed, err := HealCompanion(context.Background()); healed || err != nil {
+		t.Fatalf("missing: healed %v, err %v", healed, err)
+	}
+	if _, err := os.Stat(companionPath(exe)); err == nil {
+		t.Error("missing companion created; that is setup's job")
+	}
+	os.WriteFile(companionPath(exe), []byte("0.1.0"), 0o755)
+	Current = "dev"
+	if healed, err := HealCompanion(context.Background()); healed || err != nil {
+		t.Fatalf("dev: healed %v, err %v", healed, err)
+	}
+}
+
+// The site does not pin the main version: a stale helper is reported, not replaced.
+func TestHealCompanionNeedsPin(t *testing.T) {
+	exe := healSetup(t, "0.3.0")
+	Current = "0.3.2" // the site pins 0.3.1
+	if _, err := HealCompanion(context.Background()); !errors.Is(err, ErrNotPinned) {
+		t.Fatalf("want ErrNotPinned, got %v", err)
+	}
+	if got, _ := os.ReadFile(companionPath(exe)); string(got) != "0.3.0" {
+		t.Errorf("devletsw.exe = %q", got)
+	}
+}
+
+// The tick runs as devletsw.exe: it asks devlets.exe for the main version and
+// replaces itself when they differ.
+func TestHealCompanionFromTheCompanion(t *testing.T) {
+	exe := healSetup(t, "0.3.0")
+	main := exe
+	os.WriteFile(main, []byte("0.3.1"), 0o755) // the new main binary reports 0.3.1
+	ExePath = func() (string, error) { return companionPath(main), nil }
+	Current = "0.3.0" // the running (old) companion's own version
+	healed, err := HealCompanion(context.Background())
+	if err != nil || !healed {
+		t.Fatalf("healed %v, err %v", healed, err)
+	}
+	if got, _ := os.ReadFile(companionPath(main)); string(got) != "0.3.1" {
+		t.Errorf("devletsw.exe = %q", got)
+	}
+}
+
+// A half-failed update: devletsw.exe is held open (Go opens without
+// FILE_SHARE_DELETE, so even the rename-aside fails, like a stuck lock). The
+// main binary is new, Apply says exactly that, and a later heal fixes it.
+func TestApplyCompanionLockedThenHealed(t *testing.T) {
+	windowsOnly(t)
+	versionFromFile(t)
+	a := zipWith(t, map[string]string{"devlets.exe": "NEW", companionName: "1.2.0"})
+	srv := fakeRelease(t, "v1.2.0", a, a)
+	exe := setup(t, srv, "1.1.0")
+	if err := os.WriteFile(companionPath(exe), []byte("1.1.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(companionPath(exe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Apply(context.Background())
+	var ce *CompanionError
+	if !errors.As(err, &ce) {
+		held.Close()
+		t.Fatalf("want a CompanionError, got %v", err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "NEW" {
+		t.Errorf("devlets.exe = %q; the main binary should be new", got)
+	}
+	if got, _ := os.ReadFile(companionPath(exe)); string(got) != "1.1.0" {
+		t.Errorf("the locked devletsw.exe changed: %q", got)
+	}
+	// Still stale and still locked: healing fails too, without damage.
+	Current = "1.2.0"
+	if healed, herr := HealCompanion(context.Background()); herr == nil || healed {
+		held.Close()
+		t.Fatalf("heal while locked: healed %v, err %v", healed, herr)
+	}
+	held.Close()
+	// The task finished: the next update or setup heals it.
+	healed, herr := HealCompanion(context.Background())
+	if herr != nil || !healed {
+		t.Fatalf("heal after unlock: healed %v, err %v", healed, herr)
+	}
+	if got, _ := os.ReadFile(companionPath(exe)); string(got) != "1.2.0" {
+		t.Errorf("devletsw.exe = %q", got)
+	}
+}
