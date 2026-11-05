@@ -102,6 +102,8 @@ Codex ───────┘   (your computer)    api.getdevlets.com │   the
 | `devlets unlink` | Restores your Claude Code and Codex settings, removes the background timer and the Stop hook, deletes the mailbox and removes the local key. |
 | `devlets --version` | Prints the version. |
 
+In a terminal, `link`, `setup`, `status`, `unlink` and `update` use colour, a banner and arrow-key pickers. The output is plain text, with no colour or escape codes, when it goes to a pipe or file, in CI, when `NO_COLOR` is set, or with `--yes`.
+
 `devlets claude-statusline`, `devlets claude-stop` and `devlets codex-notify` are run by Claude Code and Codex, and `devlets tick` by the background timer. You don't need to run them yourself.
 
 ### Background checks
