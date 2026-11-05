@@ -1,0 +1,89 @@
+package ui
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+)
+
+func pickTerm() (*Term, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return &Term{Out: &buf, Rich: true, Width: 80, Sleep: func(time.Duration) {}}, &buf
+}
+
+func eq(a, b []bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestChecklistToggleAndConfirm(t *testing.T) {
+	tm, buf := pickTerm()
+	items := []Item{{Label: "Claude", On: true}, {Label: "Codex", On: true}}
+	got, err := Checklist(tm, BytesKeys([]byte("\x1b[B \r")), "Rings", items)
+	if err != nil || !eq(got, []bool{true, false}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	out := strip(buf.String())
+	if !strings.Contains(out, "↑↓ move · space toggle · enter confirm") {
+		t.Fatalf("hint missing:\n%s", out)
+	}
+	if !strings.HasSuffix(buf.String(), "\x1b[?25h") {
+		t.Fatalf("cursor not restored: %q", buf.String())
+	}
+}
+
+func TestChecklistFinalStateHasNoHint(t *testing.T) {
+	tm, buf := pickTerm()
+	Checklist(tm, BytesKeys([]byte("\r")), "Rings", []Item{{Label: "Claude", On: true}})
+	s := buf.String()
+	last := s[strings.LastIndex(s, "Rings"):]
+	if strings.Contains(last, "enter confirm") {
+		t.Fatalf("final frame still has hint: %q", last)
+	}
+}
+
+func TestChecklistSkipsDisabled(t *testing.T) {
+	tm, buf := pickTerm()
+	items := []Item{{Label: "Claude", On: true}, {Label: "Codex", Disabled: true}}
+	got, err := Checklist(tm, BytesKeys([]byte("\x1b[B \r")), "Rings", items)
+	if err != nil || !eq(got, []bool{false, false}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if !strings.Contains(strip(buf.String()), "not installed") {
+		t.Fatalf("missing not installed")
+	}
+}
+
+func TestChecklistCtrlCRestores(t *testing.T) {
+	tm, buf := pickTerm()
+	_, err := Checklist(tm, BytesKeys([]byte("\x03")), "Rings", []Item{{Label: "Claude", On: true}})
+	if err != ErrCancelled {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.HasSuffix(buf.String(), "\x1b[?25h") {
+		t.Fatalf("cursor not restored: %q", buf.String())
+	}
+}
+
+func TestSwitch(t *testing.T) {
+	tm, buf := pickTerm()
+	got, err := Switch(tm, BytesKeys([]byte("\x1b[C\r")), "Background", []string{"body"}, true)
+	if err != nil || got {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if !strings.Contains(strip(buf.String()), "←→ choose · enter confirm") {
+		t.Fatalf("hint missing")
+	}
+	_, err = Switch(tm, BytesKeys([]byte("\x1b")), "Background", nil, true)
+	if err != ErrCancelled {
+		t.Fatalf("err = %v", err)
+	}
+}
