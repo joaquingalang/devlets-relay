@@ -2,6 +2,7 @@ package ui
 
 import (
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,4 +57,46 @@ func TestKeysLoneEscTimesOut(t *testing.T) {
 	if got, err := k.Read(); err != nil || got != KeyEsc {
 		t.Fatalf("got %v, %v; want KeyEsc", got, err)
 	}
+}
+
+// A timed-out peek must not leave a read in flight: the next byte written
+// after a lone Esc is delivered to the next Read on the same reader.
+func TestKeysLoneEscLeavesNoPendingRead(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	var avail, reads atomic.Int32
+	kr := &keyReader{r: countReader{pr, &reads, &avail}}
+	kr.wait = func(d time.Duration) (bool, error) {
+		time.Sleep(d)
+		return avail.Load() > 0, nil
+	}
+	go func() { avail.Store(1); pw.Write([]byte("\x1b")) }()
+	if got, err := kr.Read(); err != nil || got != KeyEsc {
+		t.Fatalf("got %v, %v; want KeyEsc", got, err)
+	}
+	before := reads.Load()
+	time.Sleep(20 * time.Millisecond)
+	if reads.Load() != before || kr.pending != nil {
+		t.Fatalf("a read is still in flight after the Esc timeout")
+	}
+	go func() { avail.Store(1); pw.Write([]byte(" ")) }()
+	if got, err := kr.Read(); err != nil || got != KeySpace {
+		t.Fatalf("next key = %v, %v; want KeySpace", got, err)
+	}
+}
+
+type countReader struct {
+	r io.Reader
+	n *atomic.Int32
+	// avail is the count of written-but-unread bytes the fake wait reports.
+	avail *atomic.Int32
+}
+
+func (c countReader) Read(p []byte) (int, error) {
+	c.n.Add(1)
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.avail.Add(-int32(n))
+	}
+	return n, err
 }

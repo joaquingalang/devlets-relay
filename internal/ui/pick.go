@@ -32,7 +32,7 @@ func (f *frame) draw(lines []string) {
 		b.WriteString("\x1b[" + strconv.Itoa(f.lines) + "A")
 	}
 	for _, l := range lines {
-		b.WriteString("\r\x1b[2K" + l + "\n")
+		b.WriteString("\r\x1b[2K" + l + "\r\n")
 	}
 	b.WriteString("\x1b[J")
 	f.t.Printf("%s", b.String())

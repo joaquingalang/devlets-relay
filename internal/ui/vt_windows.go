@@ -2,6 +2,7 @@ package ui
 
 import (
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -33,4 +34,16 @@ func enableVTInput(f *os.File) (func(), error) {
 		return nil, err
 	}
 	return func() { windows.SetConsoleMode(h, mode) }, nil
+}
+
+// waitInput reports whether the console has input ready within d, without
+// reading it. A non-console handle (msys pty) reports ready, so the caller
+// reads and may block; Detect already treats those as unsupported for raw keys.
+func waitInput(f *os.File, d time.Duration) (bool, error) {
+	h := windows.Handle(f.Fd())
+	ev, err := windows.WaitForSingleObject(h, uint32(d/time.Millisecond))
+	if err != nil {
+		return false, err
+	}
+	return ev == windows.WAIT_OBJECT_0, nil
 }

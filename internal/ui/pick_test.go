@@ -87,3 +87,15 @@ func TestSwitch(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPickerLinesEndWithCarriageReturn(t *testing.T) {
+	tm, buf := pickTerm()
+	Checklist(tm, BytesKeys([]byte("\r")), "Rings", []Item{{Label: "Claude", On: true}})
+	Switch(tm, BytesKeys([]byte("\r")), "Bg", []string{"b"}, true)
+	s := buf.String()
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' && (i == 0 || s[i-1] != '\r') {
+			t.Fatalf("bare newline at %d: %q", i, s)
+		}
+	}
+}

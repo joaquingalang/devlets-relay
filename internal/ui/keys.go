@@ -32,6 +32,7 @@ const escWait = 50 * time.Millisecond
 
 // OpenKeys puts f into raw mode and returns a key reader and the restore func.
 // An error (a pipe, no console) means the caller should use line prompts.
+// The Keys must not be read after its restore func has run.
 func OpenKeys(f *os.File) (Keys, func(), error) {
 	fd := int(f.Fd())
 	old, err := term.MakeRaw(fd)
@@ -49,7 +50,9 @@ func OpenKeys(f *os.File) (Keys, func(), error) {
 		undoVT()
 		term.Restore(fd, old)
 	}
-	return newKeys(f), restore, nil
+	kr := &keyReader{r: f}
+	kr.wait = func(d time.Duration) (bool, error) { return waitInput(f, d) }
+	return kr, restore, nil
 }
 
 // BytesKeys reads keys from b; for tests. ESC at the end of b is Esc.
@@ -66,6 +69,9 @@ type byteRes struct {
 type keyReader struct {
 	r       io.Reader
 	pending chan byteRes
+	// wait, when set, reports whether input is ready within d without
+	// consuming it, so a timed-out peek leaves no read in flight.
+	wait func(d time.Duration) (bool, error)
 }
 
 func newKeys(r io.Reader) Keys { return &keyReader{r: r} }
@@ -94,6 +100,16 @@ func (k *keyReader) next() byteRes {
 
 // peek waits up to escWait for the next byte; ok is false on timeout.
 func (k *keyReader) peek() (res byteRes, ok bool) {
+	if k.wait != nil {
+		ready, err := k.wait(escWait)
+		if err != nil {
+			return byteRes{err: err}, true
+		}
+		if !ready {
+			return byteRes{}, false
+		}
+		return k.readByte(), true
+	}
 	if k.pending == nil {
 		ch := make(chan byteRes, 1)
 		go func() { ch <- k.readByte() }()
