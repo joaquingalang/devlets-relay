@@ -171,3 +171,46 @@ func Switch(t *Term, keys Keys, title string, body []string, on bool) (bool, err
 		}
 	}
 }
+
+// Choose shows options and returns the index picked on Enter.
+func Choose(t *Term, keys Keys, title string, options []string) (int, error) {
+	cur := 0
+	render := func(hint bool) []string {
+		lines := []string{t.Bold(title)}
+		for i, o := range options {
+			if i == cur {
+				lines = append(lines, t.Bold("› "+o))
+			} else {
+				lines = append(lines, "  "+o)
+			}
+		}
+		if hint {
+			lines = append(lines, t.Dim("↑↓ move · enter confirm"))
+		}
+		return lines
+	}
+	defer t.hideCursor()()
+	f := &frame{t: t}
+	for {
+		f.draw(render(true))
+		k, err := keys.Read()
+		if err != nil {
+			return 0, err
+		}
+		switch k {
+		case KeyUp:
+			if cur > 0 {
+				cur--
+			}
+		case KeyDown:
+			if cur < len(options)-1 {
+				cur++
+			}
+		case KeyEnter:
+			f.finish(render(false))
+			return cur, nil
+		case KeyEsc, KeyCtrlC:
+			return 0, ErrCancelled
+		}
+	}
+}

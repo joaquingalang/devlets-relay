@@ -24,6 +24,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/schedule"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/ui"
 )
 
 type env struct {
@@ -236,6 +237,10 @@ func TestLinkFlow(t *testing.T) {
 	if !strings.Contains(s, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]") ||
 		!strings.Contains(s, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply. [Y/n]") {
 		t.Errorf("questions missing:\n%s", s)
+	}
+	if !strings.Contains(s, "Keep your phone current in the background?\n  Claude Code and Codex update your phone right after each reply.") ||
+		!strings.Contains(s, "Codex on GitHub and in the cloud. Turn this on? [Y/n]") {
+		t.Errorf("background question missing:\n%s", s)
 	}
 	if !strings.Contains(s, "or open it with your phone's camera\n") || strings.Contains(s, "camera:") {
 		t.Errorf("camera line missing")
@@ -1074,5 +1079,136 @@ func TestStatusExplainsOldClaudeCode(t *testing.T) {
 	calls = 0
 	if s := statusText(t, time.Now()); strings.Contains(s, "older than") || calls != 0 {
 		t.Errorf("a reading means no note and no probe of the version (calls %d):\n%s", calls, s)
+	}
+}
+
+// bytesKeys fakes the raw key reader with fixed key presses.
+func bytesKeys(s string) func() (ui.Keys, func(), error) {
+	return func() (ui.Keys, func(), error) { return ui.BytesKeys([]byte(s)), func() {}, nil }
+}
+
+func richOpts(e *env, keys string) Options {
+	o := e.opts(false)
+	o.UI = &ui.Term{Rich: true, Width: 100, Sleep: func(time.Duration) {}}
+	o.Keys = bytesKeys(keys)
+	return o
+}
+
+func TestRichLinkChecklist(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, richOpts(e, "\x1b[B \r\x1b[C\r")); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	s := out.String()
+	for _, want := range []string{"What should Devlets send to your phone?", "Only Claude Code and Codex replies will update your phone."} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q:\n%s", want, s)
+		}
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Claude.Hooked || cfg.Codex.Hooked || cfg.Background.Timer {
+		t.Errorf("claude=%v codex=%v timer=%v", cfg.Claude.Hooked, cfg.Codex.Hooked, cfg.Background.Timer)
+	}
+}
+
+func TestChecklistGreysMissingTool(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	o := richOpts(e, "\r\r")
+	o.Detect = func() (bool, bool) { return true, false }
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	cfg, _ := store.LoadConfig()
+	if cfg == nil || !cfg.Claude.Hooked || cfg.Codex.Hooked {
+		t.Errorf("config = %+v", cfg)
+	}
+	found := false
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.Contains(l, "Codex") && strings.Contains(l, "not installed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no Codex row marked not installed:\n%s", out.String())
+	}
+}
+
+func TestRichNoToolsBoxed(t *testing.T) {
+	e := setup(t)
+	o := richOpts(e, "")
+	o.Detect = func() (bool, bool) { return false, false }
+	var out bytes.Buffer
+	err := Run(context.Background(), strings.NewReader(""), &out, o)
+	if !errors.Is(err, ErrReported) {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(out.String(), "╭") || !strings.Contains(out.String(), "Neither Claude Code nor Codex is installed") {
+		t.Errorf("no box:\n%s", out.String())
+	}
+	for _, r := range e.srv.Requests() {
+		if r.Method == "POST" {
+			t.Errorf("a box was created: %+v", r)
+		}
+	}
+}
+
+func TestRichCancelChangesNothing(t *testing.T) {
+	e := setup(t)
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, richOpts(e, "\x1b")); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Cancelled. Nothing changed.") {
+		t.Errorf("no cancel line:\n%s", out.String())
+	}
+	if b, _ := os.ReadFile(e.claude); string(b) != claudeBefore {
+		t.Errorf("claude changed: %s", b)
+	}
+	if b, _ := os.ReadFile(e.codex); string(b) != codexBefore {
+		t.Errorf("codex changed: %s", b)
+	}
+	if _, err := store.LoadConfig(); !errors.Is(err, store.ErrNotLinked) {
+		t.Errorf("config saved: %v", err)
+	}
+}
+
+func TestRichRelinkChoose(t *testing.T) {
+	e := setup(t)
+	linkOnce(t, e)
+	before, _ := os.ReadFile(e.claude)
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(""), &out, richOpts(e, "\x1b[B\x1b[B\r")); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Cancelled. Nothing changed.") {
+		t.Errorf("no cancel line:\n%s", out.String())
+	}
+	if after, _ := os.ReadFile(e.claude); string(after) != string(before) {
+		t.Error("claude settings changed")
+	}
+	if _, err := store.LoadConfig(); err != nil {
+		t.Errorf("link gone: %v", err)
+	}
+}
+
+func TestKeysOpenFailFallsBack(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	o := richOpts(e, "")
+	o.Keys = func() (ui.Keys, func(), error) { return nil, nil, errors.New("no console") }
+	var out bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader("y\ny\nn\n"), &out, o); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil || !cfg.Claude.Hooked || !cfg.Codex.Hooked {
+		t.Errorf("not linked as in TestLinkFlow: %+v %v", cfg, err)
 	}
 }

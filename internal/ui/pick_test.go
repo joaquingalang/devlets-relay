@@ -99,3 +99,21 @@ func TestPickerLinesEndWithCarriageReturn(t *testing.T) {
 		}
 	}
 }
+
+func TestChoose(t *testing.T) {
+	tm, buf := pickTerm()
+	got, err := Choose(tm, BytesKeys([]byte("\x1b[B\x1b[B\r")), "Linked", []string{"a", "b", "c"})
+	if err != nil || got != 2 {
+		t.Fatalf("got %d, %v", got, err)
+	}
+	if !strings.HasSuffix(buf.String(), "\x1b[?25h") {
+		t.Fatalf("cursor not restored: %q", buf.String())
+	}
+	tm, buf = pickTerm()
+	if _, err := Choose(tm, BytesKeys([]byte("\x1b")), "Linked", []string{"a", "b"}); err != ErrCancelled {
+		t.Fatalf("Esc: %v", err)
+	}
+	if !strings.HasSuffix(buf.String(), "\x1b[?25h") {
+		t.Fatalf("cursor not restored on cancel: %q", buf.String())
+	}
+}

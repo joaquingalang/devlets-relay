@@ -49,7 +49,7 @@ func TestLinkAsksTheBackgroundQuestionAndSetsItUp(t *testing.T) {
 	}
 	s := out.String()
 	if !strings.Contains(s, "Turn this on? [Y/n]") ||
-		!strings.Contains(s, "Devlets can now check your Claude and Codex limits every 15 minutes in the background, and when Claude Code finishes a reply, so your phone stays current when you use the desktop apps or VS Code.") {
+		!strings.Contains(s, "Keep your phone current in the background?") {
 		t.Errorf("question missing:\n%s", s)
 	}
 	if strings.Index(s, "Turn this on?") > strings.Index(s, "Scan this code") {

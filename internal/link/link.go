@@ -28,6 +28,7 @@ import (
 	"github.com/joaquingalang/devlets-relay/internal/mailbox"
 	"github.com/joaquingalang/devlets-relay/internal/push"
 	"github.com/joaquingalang/devlets-relay/internal/store"
+	"github.com/joaquingalang/devlets-relay/internal/ui"
 	"github.com/joaquingalang/devlets-relay/internal/usage"
 )
 
@@ -40,6 +41,56 @@ type Options struct {
 	API          string        // relay API base; empty means production
 	HelloTimeout time.Duration // how long to wait for the phone; 0 means 10 minutes
 	Detect       func() (claude, codex bool)
+	// UI is the look; nil means the plain look. Keys opens the raw key reader
+	// for the pickers (and returns the restore func); nil, or an error, means
+	// line prompts.
+	UI   *ui.Term
+	Keys func() (ui.Keys, func(), error)
+}
+
+// term is the look to print with. A Term without an Out writes to out.
+func (o Options) term(out io.Writer) *ui.Term {
+	if o.UI == nil {
+		return ui.Plain(out)
+	}
+	t := *o.UI
+	if t.Out == nil {
+		t.Out = out
+	}
+	return &t
+}
+
+// openKeys opens the key reader when pickers can run: rich look, not --yes,
+// and a Keys that works. The caller must run the restore func.
+func (o Options) openKeys(t *ui.Term) (ui.Keys, func(), bool) {
+	if !t.Rich || o.Yes || o.Keys == nil {
+		return nil, nil, false
+	}
+	keys, restore, err := o.Keys()
+	if err != nil || keys == nil {
+		return nil, nil, false
+	}
+	if restore == nil {
+		restore = func() {}
+	}
+	return keys, restore, true
+}
+
+// cancelled says the user backed out of a picker (Esc, Ctrl-C or the input
+// ending). Nothing has changed yet when this happens.
+func cancelled(err error) bool {
+	return errors.Is(err, ui.ErrCancelled) || errors.Is(err, io.EOF)
+}
+
+// ask asks a yes/no question. With the rich look, Keys and no --yes it runs
+// rich on the opened keys; otherwise (or if the keys won't open) it asks the
+// plain [Y/n] question. --yes prints plainQ + " Y" as before.
+func ask(o Options, out io.Writer, r *bufio.Reader, plainQ string, rich func(ui.Keys) (bool, error)) (bool, error) {
+	if keys, restore, ok := o.openKeys(o.term(out)); ok {
+		defer restore()
+		return rich(keys)
+	}
+	return yesNo(r, out, o, plainQ), nil
 }
 
 // Version is the CLI version, for the User-Agent. main sets it.
@@ -58,6 +109,7 @@ const (
 		"  Claude Code: https://code.claude.com/docs/en/setup\n" +
 		"  Codex: https://developers.openai.com/codex/cli"
 	msgNothingToLink = "Nothing to link."
+	msgCancelled     = "Cancelled. Nothing changed."
 	msgShowAgain     = "Run devlets link again within 7 days to show the code."
 	msgRemoved       = "This link was removed from the phone. Run devlets link to set it up again."
 	msgClaudeLeft    = "Your Claude Code status line was changed after linking, so Devlets left it as it is."
@@ -169,13 +221,26 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	cfg, err := store.LoadConfig()
 	switch {
 	case err == nil:
-		fmt.Fprintln(out, "This computer is already linked.")
-		fmt.Fprintln(out, "  1) Show the code again")
-		fmt.Fprintln(out, "  2) Start over")
-		fmt.Fprintln(out, "  3) Cancel")
 		choice := "1"
-		if !opts.Yes {
-			choice = strings.ToLower(prompt(r, out, "Choose [1]:"))
+		if keys, restore, ok := opts.openKeys(opts.term(out)); ok {
+			i, cerr := ui.Choose(opts.term(out), keys, "This computer is already linked.", []string{"Show the code again", "Start over", "Cancel"})
+			restore()
+			if cerr != nil {
+				if cancelled(cerr) {
+					fmt.Fprintln(out, msgCancelled)
+					return nil
+				}
+				return cerr
+			}
+			choice = []string{"1", "2", "3"}[i]
+		} else {
+			fmt.Fprintln(out, "This computer is already linked.")
+			fmt.Fprintln(out, "  1) Show the code again")
+			fmt.Fprintln(out, "  2) Start over")
+			fmt.Fprintln(out, "  3) Cancel")
+			if !opts.Yes {
+				choice = strings.ToLower(prompt(r, out, "Choose [1]:"))
+			}
 		}
 		switch choice {
 		case "", "1", "show", "show the code again":
@@ -187,7 +252,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 			}
 			return fresh(ctx, r, out, opts)
 		default:
-			fmt.Fprintln(out, "Cancelled. Nothing changed.")
+			fmt.Fprintln(out, msgCancelled)
 			return nil
 		}
 	case errors.Is(err, store.ErrNotLinked):
@@ -241,18 +306,79 @@ func printCode(out io.Writer, link, code string) {
 	fmt.Fprintln(out, "Waiting for your phone...")
 }
 
+var linkSteps = []string{"Tools", "Hook up", "First reading", "Scan"}
+
+// richQuestions asks the tools checklist and then the background switch on
+// one set of keys. With nothing chosen it returns before the switch.
+func richQuestions(t *ui.Term, keys ui.Keys, canClaude, canCodex, hasClaude, hasCodex bool, opts Options) (claude, codex, bg bool, err error) {
+	if !canClaude && !canCodex {
+		return false, false, false, nil
+	}
+	items := []ui.Item{
+		{Label: "Claude Code", Detail: "adds to your status line (yours keeps working)", On: canClaude, Disabled: !canClaude},
+		{Label: "Codex", Detail: "runs after each Codex reply", On: canCodex, Disabled: !canCodex},
+	}
+	if hasClaude && opts.NoClaude {
+		items[0].Detail = "skipped (--no-claude)"
+	} else if !hasClaude {
+		items[0].Detail = ""
+	}
+	if hasCodex && opts.NoCodex {
+		items[1].Detail = "skipped (--no-codex)"
+	} else if !hasCodex {
+		items[1].Detail = ""
+	}
+	on, err := ui.Checklist(t, keys, "What should Devlets send to your phone?", items)
+	if err != nil {
+		return false, false, false, err
+	}
+	claude, codex = canClaude && on[0], canCodex && on[1]
+	if !claude && !codex {
+		return false, false, false, nil
+	}
+	bg, err = ui.Switch(t, keys, background.Title, background.Body, true)
+	return claude, codex, bg, err
+}
+
 func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) error {
 	detect := opts.Detect
 	if detect == nil {
 		detect = defaultDetect
 	}
 	hasClaude, hasCodex := detect()
-	wantClaude, wantCodex := false, false
-	if hasClaude && !opts.NoClaude {
-		wantClaude = yesNo(r, out, opts, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]")
+	t := opts.term(out)
+	if t.Rich && !hasClaude && !hasCodex {
+		t.Box(strings.Split(msgNoTools, "\n"))
+		return ErrReported
 	}
-	if hasCodex && !opts.NoCodex {
-		wantCodex = yesNo(r, out, opts, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply. [Y/n]")
+	if t.Rich {
+		t.Banner(Version, "Your AI limits,", "on your phone.")
+		t.Steps(linkSteps, 0)
+	}
+	canClaude, canCodex := hasClaude && !opts.NoClaude, hasCodex && !opts.NoCodex
+	wantClaude, wantCodex, wantBackground := false, false, false
+	keys, restore, picked := opts.openKeys(t)
+	if picked {
+		var err error
+		wantClaude, wantCodex, wantBackground, err = richQuestions(t, keys, canClaude, canCodex, hasClaude, hasCodex, opts)
+		restore()
+		if err != nil {
+			if cancelled(err) {
+				fmt.Fprintln(out, msgCancelled)
+				return nil
+			}
+			return err
+		}
+		if (wantClaude || wantCodex) && !wantBackground {
+			t.Println(t.Dim(background.OffNote))
+		}
+	} else {
+		if canClaude {
+			wantClaude = yesNo(r, out, opts, "Send your Claude usage to your phone?\n  This adds Devlets to your Claude Code status line. Your current status line keeps working. [Y/n]")
+		}
+		if canCodex {
+			wantCodex = yesNo(r, out, opts, "Send your Codex usage to your phone?\n  This runs Devlets after each Codex reply. [Y/n]")
+		}
 	}
 	if !wantClaude && !wantCodex {
 		if !hasClaude && !hasCodex {
@@ -262,7 +388,13 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 		}
 		return ErrReported
 	}
-	wantBackground := askBackground(r, out, opts)
+	if !picked {
+		var err error
+		if wantBackground, err = askBackground(r, out, opts); err != nil {
+			fmt.Fprintln(out, msgCancelled)
+			return nil
+		}
+	}
 
 	// 1. read Codex first, before anything changes
 	var codexTool *contract.Tool
@@ -671,11 +803,25 @@ func codexConfigPath() string {
 }
 
 // askBackground asks the RB8 question (with the macOS notice when it applies).
-func askBackground(r *bufio.Reader, out io.Writer, opts Options) bool {
+// The error is only ui.ErrCancelled: the user backed out and nothing changed.
+func askBackground(r *bufio.Reader, out io.Writer, opts Options) (bool, error) {
 	if runtime.GOOS == "darwin" {
 		fmt.Fprintln(out, background.MacNotice)
 	}
-	return yesNo(r, out, opts, background.Question)
+	t := opts.term(out)
+	on, err := ask(opts, out, r, background.Question, func(k ui.Keys) (bool, error) {
+		return ui.Switch(t, k, background.Title, background.Body, true)
+	})
+	if err != nil {
+		if cancelled(err) {
+			return false, ui.ErrCancelled
+		}
+		return false, err
+	}
+	if !on && t.Rich && opts.Keys != nil && !opts.Yes {
+		t.Println(t.Dim(background.OffNote))
+	}
+	return on, nil
 }
 
 // NeedsOffer says whether an existing link should be offered the background
@@ -695,8 +841,12 @@ func OfferBackground(r *bufio.Reader, out io.Writer, opts Options, cfg *store.Co
 		return false
 	}
 	opts.Yes = false
+	on, err := askBackground(r, out, opts)
+	if err != nil {
+		return false // backed out: ask again next time
+	}
 	cfg.Background.Offered = true
-	if !askBackground(r, out, opts) {
+	if !on {
 		cfg.Background.Declined = true
 		_ = store.SaveConfig(cfg)
 		return false
@@ -737,13 +887,18 @@ func Setup(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		}
 		in = strings.NewReader("")
 	}
-	if !askBackground(bufio.NewReader(in), out, opts) {
+	on, err := askBackground(bufio.NewReader(in), out, opts)
+	if err != nil {
+		fmt.Fprintln(out, msgCancelled)
+		return nil
+	}
+	if !on {
 		if NeedsOffer(cfg) {
 			cfg.Background.Offered = true
 			cfg.Background.Declined = true
 			_ = store.SaveConfig(cfg)
 		}
-		fmt.Fprintln(out, "Cancelled. Nothing changed.")
+		fmt.Fprintln(out, msgCancelled)
 		return nil
 	}
 	cfg.Background.Offered = true

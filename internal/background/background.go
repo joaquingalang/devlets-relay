@@ -25,8 +25,11 @@ import (
 )
 
 const (
-	// Question is the RB8 offer, asked at link, setup and once for old links.
-	Question = "Devlets can now check your Claude and Codex limits every 15 minutes in the background, and when Claude Code finishes a reply, so your phone stays current when you use the desktop apps or VS Code. Turn this on? [Y/n]"
+	// Title is the heading of the rich switch; Question is the plain form (RL7).
+	Title    = "Keep your phone current in the background?"
+	Question = "Keep your phone current in the background?\n  Claude Code and Codex update your phone right after each reply. Everything else that uses your plan only shows up through a check every 15 minutes: OpenCode and other tools signed in with ChatGPT, the Claude and ChatGPT desktop apps and websites, and Codex on GitHub and in the cloud. Turn this on? [Y/n]"
+	// OffNote is printed after an Off answer.
+	OffNote = "Only Claude Code and Codex replies will update your phone."
 	// MacNotice is printed before Question on macOS.
 	MacNotice = "macOS will show a \"Background item added\" notice for devlets."
 
@@ -34,6 +37,18 @@ const (
 	msgNoScheduler = "Background checks are off on this computer: no scheduler was found. Everything else works."
 	msgStopLeft    = "Your Claude Code Stop hook was changed after linking, so Devlets left it as it is."
 )
+
+// Body is the rich switch's text between the title and the On/Off row (RL7).
+var Body = []string{
+	"",
+	"Claude Code and Codex update your phone right after each reply.",
+	"Everything else that uses your plan only shows up through a check",
+	"every 15 minutes:",
+	"  · OpenCode and other tools signed in with ChatGPT",
+	"  · the Claude and ChatGPT desktop apps and websites",
+	"  · Codex on GitHub and in the cloud",
+	"",
+}
 
 // Seams for tests.
 var (
