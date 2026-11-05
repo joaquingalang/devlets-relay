@@ -174,9 +174,14 @@ func SetupWith(ctx context.Context, out io.Writer, cfg *store.Config, exe string
 				work()
 			}
 		}
+		// Spin may return early (Ctrl-C) while the tick still writes cfg and
+		// state; wait for it. runTick takes ctx, so it ends promptly.
+		done := make(chan struct{})
 		spin("Checking your limits once…", func() {
+			defer close(done)
 			_ = runTick(ctx, cfg, client, push.Force, time.Now())
 		})
+		<-done
 	}
 	return nil
 }

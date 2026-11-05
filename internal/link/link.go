@@ -223,9 +223,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	switch {
 	case err == nil:
 		choice := "1"
-		if keys, restore, ok := opts.openKeys(opts.term(out)); ok {
-			i, cerr := ui.Choose(opts.term(out), keys, "This computer is already linked.", []string{"Show the code again", "Start over", "Cancel"})
-			restore()
+		if i, cerr, ok := relinkPicker(opts, out); ok {
 			if cerr != nil {
 				if cancelled(cerr) {
 					fmt.Fprintln(out, msgCancelled)
@@ -385,6 +383,30 @@ func richQuestions(t *ui.Term, keys ui.Keys, canClaude, canCodex, hasClaude, has
 	return claude, codex, bg, err
 }
 
+// relinkPicker runs the already-linked picker; ok is false when pickers
+// can't run. The keys are restored by defer.
+func relinkPicker(opts Options, out io.Writer) (i int, err error, ok bool) {
+	keys, restore, ok := opts.openKeys(opts.term(out))
+	if !ok {
+		return 0, nil, false
+	}
+	defer restore()
+	i, err = ui.Choose(opts.term(out), keys, "This computer is already linked.", []string{"Show the code again", "Start over", "Cancel"})
+	return i, err, true
+}
+
+// questionPickers opens the keys, asks the rich questions and restores the
+// keys by defer. ok is false when pickers can't run.
+func questionPickers(t *ui.Term, opts Options, canClaude, canCodex, hasClaude, hasCodex bool) (claude, codex, bg bool, err error, ok bool) {
+	keys, restore, ok := opts.openKeys(t)
+	if !ok {
+		return false, false, false, nil, false
+	}
+	defer restore()
+	claude, codex, bg, err = richQuestions(t, keys, canClaude, canCodex, hasClaude, hasCodex, opts)
+	return claude, codex, bg, err, true
+}
+
 func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) error {
 	detect := opts.Detect
 	if detect == nil {
@@ -402,12 +424,9 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	}
 	canClaude, canCodex := hasClaude && !opts.NoClaude, hasCodex && !opts.NoCodex
 	wantClaude, wantCodex, wantBackground := false, false, false
-	keys, restore, picked := opts.openKeys(t)
+	wantClaude, wantCodex, wantBackground, qerr, picked := questionPickers(t, opts, canClaude, canCodex, hasClaude, hasCodex)
 	if picked {
-		var err error
-		wantClaude, wantCodex, wantBackground, err = richQuestions(t, keys, canClaude, canCodex, hasClaude, hasCodex, opts)
-		restore()
-		if err != nil {
+		if err := qerr; err != nil {
 			if cancelled(err) {
 				fmt.Fprintln(out, msgCancelled)
 				return nil

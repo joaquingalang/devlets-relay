@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,5 +293,34 @@ func TestSetupHealsPresentCompanionOnWindows(t *testing.T) {
 	}
 	if f.installs != installs+1 {
 		t.Error("a stale helper must not stop the timer from being installed")
+	}
+}
+
+// A Spin that gives up early (Ctrl-C) must not let SetupWith return while the
+// first check is still running.
+func TestSetupWaitsForTheCheckAfterSpinReturnsEarly(t *testing.T) {
+	f := use(t)
+	_ = f
+	cfg := linked(t)
+	cfg.Background.Declined = true
+	ctx, cancel := context.WithCancel(context.Background())
+	var finished atomic.Bool
+	started := make(chan struct{})
+	runTick = func(c context.Context, _ *store.Config, _ *mailbox.Client, _ push.Trigger, _ time.Time) error {
+		close(started)
+		<-c.Done()
+		time.Sleep(50 * time.Millisecond)
+		finished.Store(true)
+		return nil
+	}
+	spin := func(msg string, work func()) {
+		go work()
+		<-started
+		cancel()
+		// return at once, as ui.Spin does when its ctx ends
+	}
+	_ = SetupWith(ctx, &bytes.Buffer{}, cfg, "/x/devlets", nil, Options{Spin: spin})
+	if !finished.Load() {
+		t.Error("SetupWith returned while the check was still running")
 	}
 }
