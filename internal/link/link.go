@@ -959,7 +959,7 @@ func Status(out io.Writer, now time.Time, t *ui.Term) error {
 
 // richStatus is Status's rich look (plan §3.2).
 func richStatus(t *ui.Term, cfg *store.Config, st *store.State, now time.Time) {
-	row := func(label, value string) { t.Println("  " + padRunes(label, 13) + " " + value) }
+	row := func(label, value string) { t.Println("  " + padRunes(label, 12) + " " + value) }
 	tick := t.Grey(34, "✓")
 	t.Header(Version, CleanName(cfg.Computer))
 	any := false
