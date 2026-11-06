@@ -1126,6 +1126,21 @@ func TestRichLinkChecklist(t *testing.T) {
 	}
 }
 
+// Both installed tools start ticked (owner, 2026-11-06): Enter at once links
+// Claude Code and Codex.
+func TestRichChecklistStartsTicked(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	s := richRun(t, e, 120, "\r\r", nil)
+	if !strings.Contains(s, "[x] Claude Code") || !strings.Contains(s, "[x] Codex") || strings.Contains(s, "[ ] Claude Code") || strings.Contains(s, "[ ] Codex") {
+		t.Errorf("boxes not drawn ticked:\n%s", s)
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil || !cfg.Claude.Hooked || !cfg.Codex.Hooked {
+		t.Fatalf("both should be hooked: %+v %v", cfg, err)
+	}
+}
+
 func TestChecklistGreysMissingTool(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
