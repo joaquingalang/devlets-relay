@@ -33,7 +33,7 @@ const (
 	// MacNotice is printed before Question on macOS.
 	MacNotice = "macOS will show a \"Background item added\" notice for devlets."
 
-	msgNotPinned   = "Run devlets update first, then devlets setup."
+	msgNotPinned   = "The 15-minute check needs its helper, devletsw.exe, which is missing. Run devlets update, then devlets setup."
 	msgNoScheduler = "Background checks are off on this computer: no scheduler was found. Everything else works."
 	msgStopLeft    = "Your Claude Code Stop hook was changed after linking, so Devlets left it as it is."
 )
@@ -81,22 +81,29 @@ type Options struct {
 	// Spin runs work while showing msg (a spinner). Nil prints msg on a line
 	// and runs work, as Setup always has.
 	Spin func(msg string, work func())
+	// Note receives each message for the person (a step skipped, and why).
+	// Nil prints it on its own line, as Setup always has.
+	Note func(msg string)
 }
 
 // SetupWith is Setup with options.
 func SetupWith(ctx context.Context, out io.Writer, cfg *store.Config, exe string, client *mailbox.Client, opts Options) error {
+	note := opts.Note
+	if note == nil {
+		note = func(msg string) { fmt.Fprintln(out, msg) }
+	}
 	if cfg.Claude.Hooked {
 		if p, ok := find("claude"); ok {
 			cfg.ClaudePath = p
 		} else {
-			fmt.Fprintln(out, usage.MissingClaude)
+			note(usage.MissingClaude)
 		}
 	}
 	if cfg.Codex.Hooked {
 		if p, ok := find("codex"); ok {
 			cfg.CodexPath = p
 		} else {
-			fmt.Fprintln(out, usage.MissingCodex)
+			note(usage.MissingCodex)
 		}
 	}
 	node, _ := find("node")
@@ -111,20 +118,20 @@ func SetupWith(ctx context.Context, out io.Writer, cfg *store.Config, exe string
 			// Present: make sure it is the main binary's version. The timer
 			// is installed either way; a stale helper only runs older code.
 			if healed, herr := healCompanion(ctx); herr != nil {
-				fmt.Fprintf(out, "Could not refresh the background helper (devletsw.exe), which is out of date: %v\n", herr)
+				note(fmt.Sprintf("Could not refresh the background helper (devletsw.exe), which is out of date: %v", herr))
 			} else if healed {
-				fmt.Fprintln(out, "Refreshed the background helper (devletsw.exe).")
+				note("Refreshed the background helper (devletsw.exe).")
 			}
 		} else {
 			if ferr := fetchCompanion(ctx); ferr != nil {
 				timerOK = false
 				if errors.Is(ferr, update.ErrNotPinned) {
-					fmt.Fprintln(out, msgNotPinned)
+					note(msgNotPinned)
 					// not done: the question returns after the update
 					cfg.Background.Offered = false
 					_ = store.SaveConfig(cfg)
 				} else {
-					fmt.Fprintf(out, "Could not download the background helper: %v\n", ferr)
+					note(fmt.Sprintf("Could not download the background helper: %v", ferr))
 				}
 			}
 		}
@@ -141,9 +148,9 @@ func SetupWith(ctx context.Context, out io.Writer, cfg *store.Config, exe string
 				return fmt.Errorf("could not save the background settings: %w", err)
 			}
 		case errors.Is(err, schedule.ErrUnavailable):
-			fmt.Fprintln(out, msgNoScheduler)
+			note(msgNoScheduler)
 		default:
-			fmt.Fprintf(out, "Could not set up the 15-minute timer: %v\n", err)
+			note(fmt.Sprintf("Could not set up the 15-minute timer: %v", err))
 		}
 	}
 
@@ -151,7 +158,7 @@ func SetupWith(ctx context.Context, out io.Writer, cfg *store.Config, exe string
 		carried := claude.StopCreated{Hooks: cfg.Background.CreatedHooks, Stop: cfg.Background.CreatedStop}
 		created, err := hookStop(exe, carried)
 		if err != nil {
-			fmt.Fprintf(out, "Could not add the Claude Code reply hook: %v\n", err)
+			note(fmt.Sprintf("Could not add the Claude Code reply hook: %v", err))
 		} else {
 			cfg.Background.StopHook = true
 			cfg.Background.Declined = false

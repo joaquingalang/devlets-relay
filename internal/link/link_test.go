@@ -1284,6 +1284,42 @@ func TestRichLinkScreens(t *testing.T) {
 	}
 }
 
+// A 15-minute timer that cannot be installed is a ✗ Background row with the
+// reason indented under it, not a loose line among the hook rows and a ✓.
+func TestRichBackgroundFailureSitsUnderItsRow(t *testing.T) {
+	e := setup(t)
+	e.phone("Pixel 8")
+	schedule.Run = func(name string, args ...string) ([]byte, error) {
+		return []byte("denied"), errors.New("exit status 1")
+	}
+	s := richRun(t, e, 120, "\r\r", nil)
+	if strings.Contains(s, "on · every 15 minutes") {
+		t.Errorf("claims the timer is on:\n%s", s)
+	}
+	lines := strings.Split(s, "\n")
+	row := -1
+	for i, l := range lines {
+		if strings.Contains(l, "✗ Background") {
+			row = i
+		}
+	}
+	if row < 0 || row+1 >= len(lines) {
+		t.Fatalf("no ✗ Background row:\n%s", s)
+	}
+	note := lines[row+1]
+	if !strings.HasPrefix(note, strings.Repeat(" ", 18)) || strings.TrimSpace(note) == "" {
+		t.Errorf("reason not indented under the row: %q\n%s", note, s)
+	}
+	for _, l := range lines[:row] {
+		if strings.Contains(l, "timer") || strings.Contains(l, "scheduler") {
+			t.Errorf("reason printed above the row: %q", l)
+		}
+	}
+	if !strings.Contains(s, "Background checks are off") {
+		t.Errorf("panel should say the checks are off:\n%s", s)
+	}
+}
+
 func TestQRStacksWhenNarrow(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")

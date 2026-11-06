@@ -40,6 +40,19 @@ func TestChecklistToggleAndConfirm(t *testing.T) {
 	}
 }
 
+func TestChecklistDetailsLineUp(t *testing.T) {
+	tm, buf := pickTerm()
+	items := []Item{{Label: "Claude Code", Detail: "adds to your status line", On: true}, {Label: "Codex", Detail: "runs after each Codex reply", On: true}}
+	Checklist(tm, BytesKeys([]byte("\r")), "Rings", items)
+	out := strip(buf.String())
+	a := strings.LastIndex(out, "adds to")
+	b := strings.LastIndex(out, "runs after")
+	lineStart := func(i int) int { return strings.LastIndexAny(out[:i], "\r\n") + 1 }
+	if a < 0 || b < 0 || len([]rune(out[lineStart(a):a])) != len([]rune(out[lineStart(b):b])) {
+		t.Fatalf("details not in one column:\n%s", out)
+	}
+}
+
 func TestChecklistFinalStateHasNoHint(t *testing.T) {
 	tm, buf := pickTerm()
 	Checklist(tm, BytesKeys([]byte("\r")), "Rings", []Item{{Label: "Claude", On: true}})

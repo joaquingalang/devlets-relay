@@ -109,6 +109,24 @@ func (t *Term) OK(label, detail string) {
 	t.Println("  " + t.wrap("32", "✓") + " " + padRunes(label, 13) + " " + detail)
 }
 
+// FailRow prints a result line aligned with OK rows, with a red cross.
+func (t *Term) FailRow(label, detail string) {
+	if !t.Rich {
+		t.Println(label + ": " + detail)
+		return
+	}
+	t.Println("  " + t.Red("✗") + " " + padRunes(label, 13) + " " + detail)
+}
+
+// Under prints s indented to the detail column of an OK or FailRow line.
+func (t *Term) Under(s string) {
+	if !t.Rich {
+		t.Println(s)
+		return
+	}
+	t.Println(strings.Repeat(" ", 18) + t.Dim(s))
+}
+
 // Fail prints an error line.
 func (t *Term) Fail(msg string) {
 	if !t.Rich {

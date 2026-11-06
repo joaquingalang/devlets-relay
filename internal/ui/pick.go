@@ -77,6 +77,10 @@ func Checklist(t *Term, keys Keys, title string, items []Item) ([]bool, error) {
 			}
 		}
 	}
+	width := 0 // details line up in one column
+	for _, it := range items {
+		width = max(width, len([]rune(it.Label)))
+	}
 	render := func(hint bool) []string {
 		lines := []string{t.Bold(title)}
 		for i, it := range items {
@@ -88,7 +92,7 @@ func Checklist(t *Term, keys Keys, title string, items []Item) ([]bool, error) {
 			if i == cur {
 				marker = "› "
 			}
-			row := marker + box + " " + it.Label
+			row := marker + box + " " + padRunes(it.Label, width)
 			detail := it.Detail
 			if it.Disabled && detail == "" {
 				detail = "not installed"

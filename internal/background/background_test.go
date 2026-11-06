@@ -131,7 +131,7 @@ func TestSetupNotPinnedLeavesTimerOffOnWindows(t *testing.T) {
 		if got.Background.Offered {
 			t.Error("Offered stayed set, so the question would never return")
 		}
-		if !strings.Contains(out.String(), "Run devlets update first, then devlets setup.") || f.installs != 0 || got.Background.Timer {
+		if !strings.Contains(out.String(), "Run devlets update, then devlets setup.") || f.installs != 0 || got.Background.Timer {
 			t.Errorf("out %q installs %d %+v", out.String(), f.installs, got.Background)
 		}
 	} else if f.fetches != 0 {

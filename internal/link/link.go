@@ -628,24 +628,19 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 	// would hit the server's one-a-minute limit.
 	cfg.Background.Offered = true
 	if wantBackground {
-		bo := background.Options{}
-		if t.Rich {
-			bo.Spin = func(msg string, work func()) { t.Spin(ctx, msg, work) }
-		}
+		bo, notes := backgroundOptions(ctx, t)
 		if err := background.SetupWith(ctx, out, cfg, exe, client, bo); err != nil {
-			t.Fail(err.Error())
+			*notes = append(*notes, err.Error())
 		}
+		reportBackground(t, cfg, *notes)
 	} else {
 		cfg.Background.Declined = true
 		_ = store.SaveConfig(cfg)
-	}
-	bgOn := cfg.Background.Timer || cfg.Background.StopHook
-	if t.Rich {
-		if bgOn {
-			t.OK("Background", "on · every 15 minutes")
-		} else {
+		if t.Rich {
 			t.Row("Background", t.Dim("off"))
 		}
+	}
+	if t.Rich {
 		t.Println()
 		t.Steps(linkSteps, 2)
 		t.Println()
@@ -675,7 +670,7 @@ func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) er
 
 	// 5. the code, then wait for the phone
 	printCode(t, URL(boxID, key), crypto.ConfirmCode(key))
-	err = waitHello(ctx, t, client, boxID, writeToken, key, nil, opts.HelloTimeout, cfg.Background.Timer || cfg.Background.StopHook)
+	err = waitHello(ctx, t, client, boxID, writeToken, key, nil, opts.HelloTimeout, cfg.Background.Timer)
 	if errors.Is(err, mailbox.ErrGone) {
 		return errors.New("this link was deleted. Run devlets link to start again")
 	}
@@ -1192,15 +1187,42 @@ func runSetup(ctx context.Context, out io.Writer, opts Options, cfg *store.Confi
 	client := &mailbox.Client{Base: apiFor(opts, cfg), Version: Version}
 	sctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	t := opts.term(out)
+	bo, notes := backgroundOptions(sctx, t)
+	err = background.SetupWith(sctx, out, cfg, exe, client, bo)
+	if err != nil {
+		*notes = append(*notes, err.Error())
+	}
+	reportBackground(t, cfg, *notes)
+	return err == nil
+}
+
+// backgroundOptions are Setup's options for t. In the rich look Setup's
+// messages are gathered in notes, to print under the Background row.
+func backgroundOptions(ctx context.Context, t *ui.Term) (background.Options, *[]string) {
+	notes := &[]string{}
 	bo := background.Options{}
-	if t := opts.term(out); t.Rich {
-		bo.Spin = func(msg string, work func()) { t.Spin(sctx, msg, work) }
+	if t.Rich {
+		bo.Spin = func(msg string, work func()) { t.Spin(ctx, msg, work) }
+		bo.Note = func(msg string) { *notes = append(*notes, msg) }
 	}
-	if err := background.SetupWith(sctx, out, cfg, exe, client, bo); err != nil {
-		fmt.Fprintln(out, err)
-		return false
+	return bo, notes
+}
+
+// reportBackground prints the Background row for a Setup that ran (only in
+// the rich look), then the notes under it. The row is a tick only when the
+// 15-minute timer is on: the reply hook alone does not reach the other tools.
+func reportBackground(t *ui.Term, cfg *store.Config, notes []string) {
+	if t.Rich {
+		if cfg.Background.Timer {
+			t.OK("Background", "on · every 15 minutes")
+		} else {
+			t.FailRow("Background", "the 15-minute check didn't start")
+		}
 	}
-	return true
+	for _, n := range notes {
+		t.Under(n)
+	}
 }
 
 // Setup is `devlets setup`: turn the background checks on for this link.
