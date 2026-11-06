@@ -369,8 +369,9 @@ func richQuestions(t *ui.Term, keys ui.Keys, canClaude, canCodex, hasClaude, has
 		return false, false, false, nil
 	}
 	items := []ui.Item{
-		{Label: "Claude Code", Detail: "adds to your status line (yours keeps working)", On: canClaude, Disabled: !canClaude},
-		{Label: "Codex", Detail: "runs after each Codex reply", On: canCodex, Disabled: !canCodex},
+		// both start unticked: the person opts in to each change (owner, 2026-11-06)
+		{Label: "Claude Code", Detail: "adds to your status line (yours keeps working)", Disabled: !canClaude},
+		{Label: "Codex", Detail: "runs after each Codex reply", Disabled: !canCodex},
 	}
 	if hasClaude && opts.NoClaude {
 		items[0].Detail = "skipped (--no-claude)"
