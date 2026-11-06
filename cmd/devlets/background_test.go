@@ -65,14 +65,15 @@ func TestOfferAsksOnceThenRemembersNo(t *testing.T) {
 	}
 }
 
-func TestOfferRunsAtVersionAndHelpToo(t *testing.T) {
+// --version and help answer at once: the offer waits for status or update.
+func TestOfferNotAtVersionOrHelp(t *testing.T) {
 	for _, cmd := range []string{"--version", "help"} {
 		oldLink(t)
 		withTerminal(t)
 		var out, errb bytes.Buffer
 		runWith([]string{cmd}, strings.NewReader("n\n"), &out, &errb)
-		if !strings.Contains(out.String(), "Turn this on? [Y/n]") || !mustLoad(t).Background.Declined {
-			t.Errorf("%s: %s", cmd, out.String())
+		if strings.Contains(out.String(), "Turn this on?") || mustLoad(t).Background.Declined {
+			t.Errorf("%s asked: %s", cmd, out.String())
 		}
 	}
 }

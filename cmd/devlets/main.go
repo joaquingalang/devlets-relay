@@ -73,12 +73,10 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "--version", "-version", "version":
-		offerBackground(nil, stdin, stdout, stderr)
 		fmt.Fprintln(stdout, version)
 		cachedNotice(stderr) // stderr: scripts parse stdout, v=$(devlets --version)
 		return 0
 	case "-h", "--help", "help":
-		offerBackground(nil, stdin, stdout, stderr)
 		fmt.Fprint(stdout, usage)
 		cachedNotice(stdout)
 		return 0
@@ -308,8 +306,9 @@ func clearProbeOff() {
 }
 
 // offerBackground is the one-time "turn this on?" for a link made before the
-// background checks existed. It asks only when linked, a terminal is attached
-// and the user has not answered yet.
+// background checks existed. status and update ask it (never --version or
+// help, which should answer at once), and only when linked, a terminal is
+// attached and the user has not answered yet.
 func offerBackground(t *ui.Term, stdin io.Reader, stdout, stderr io.Writer) {
 	cfg, err := store.LoadConfig()
 	if err != nil || !link.NeedsOffer(cfg) {
@@ -321,10 +320,6 @@ func offerBackground(t *ui.Term, stdin io.Reader, stdout, stderr io.Writer) {
 	link.Version = version
 	update.Current = version
 	wirePush(stderr)
-	if t == nil {
-		t = lookFor(stdout, false)
-		defer t.Restore()
-	}
 	// Ctrl-C ends the spinner (and restores the cursor) instead of killing the process.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
