@@ -1108,7 +1108,7 @@ func TestRichLinkChecklist(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
 	var out bytes.Buffer
-	if err := Run(context.Background(), strings.NewReader(""), &out, richOpts(e, " \r\x1b[C\r")); err != nil {
+	if err := Run(context.Background(), strings.NewReader(""), &out, richOpts(e, "\x1b[B \r\x1b[C\r")); err != nil {
 		t.Fatalf("Run: %v\n%s", err, out.String())
 	}
 	s := out.String()
@@ -1126,33 +1126,10 @@ func TestRichLinkChecklist(t *testing.T) {
 	}
 }
 
-// Both boxes start unticked: Enter straight away changes nothing and links
-// nothing.
-func TestRichChecklistStartsUnticked(t *testing.T) {
-	e := setup(t)
-	e.phone("Pixel 8")
-	before, _ := os.ReadFile(e.claude)
-	var out bytes.Buffer
-	err := Run(context.Background(), strings.NewReader(""), &out, richOpts(e, "\r"))
-	s := richStrip(out.String())
-	if !errors.Is(err, ErrReported) || !strings.Contains(s, "Nothing to link.") {
-		t.Fatalf("Run: %v\n%s", err, s)
-	}
-	if !strings.Contains(s, "[ ] Claude Code") || !strings.Contains(s, "[ ] Codex") {
-		t.Errorf("boxes not drawn unticked:\n%s", s)
-	}
-	if _, err := store.LoadConfig(); !errors.Is(err, store.ErrNotLinked) {
-		t.Errorf("a link was saved: %v", err)
-	}
-	if after, _ := os.ReadFile(e.claude); string(after) != string(before) {
-		t.Error("claude settings changed")
-	}
-}
-
 func TestChecklistGreysMissingTool(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	o := richOpts(e, " \r\r")
+	o := richOpts(e, "\r\r")
 	o.Detect = func() (bool, bool) { return true, false }
 	var out bytes.Buffer
 	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
@@ -1283,7 +1260,7 @@ func richStrip(s string) string {
 func TestRichLinkScreens(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	s := richRun(t, e, 120, " \x1b[B \r\r", nil)
+	s := richRun(t, e, 120, "\r\r", nil)
 	for _, want := range []string{"✓ Codex", "First reading", "Adding a meter?", "Settings → Computers →",
 		"Then tap Scan code.", "Or use your phone's camera.", "it must match if your phone shows one",
 		"Waiting for your phone…", "Ctrl-C stops waiting; the link stays"} {
@@ -1315,7 +1292,7 @@ func TestRichBackgroundFailureSitsUnderItsRow(t *testing.T) {
 	schedule.Run = func(name string, args ...string) ([]byte, error) {
 		return []byte("denied"), errors.New("exit status 1")
 	}
-	s := richRun(t, e, 120, " \x1b[B \r\r", nil)
+	s := richRun(t, e, 120, "\r\r", nil)
 	if strings.Contains(s, "on · every 15 minutes") {
 		t.Errorf("claims the timer is on:\n%s", s)
 	}
@@ -1346,7 +1323,7 @@ func TestRichBackgroundFailureSitsUnderItsRow(t *testing.T) {
 func TestQRStacksWhenNarrow(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	s := richRun(t, e, 70, " \x1b[B \r\r", nil)
+	s := richRun(t, e, 70, "\r\r", nil)
 	lines := strings.Split(s, "\n")
 	lastQR, meter, from := -1, -1, -1
 	for i, l := range lines {
@@ -1371,7 +1348,7 @@ func TestQRStacksWhenNarrow(t *testing.T) {
 func TestQRSideBySideWhenWide(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	s := richRun(t, e, 140, " \x1b[B \r\r", nil)
+	s := richRun(t, e, 140, "\r\r", nil)
 	for _, l := range strings.Split(s, "\n") {
 		if strings.Contains(l, "Scan this in the Devlets app") && !strings.ContainsAny(l, "█▀▄") {
 			t.Errorf("wide terminal should put the text beside the QR:\n%s", s)
@@ -1382,7 +1359,7 @@ func TestQRSideBySideWhenWide(t *testing.T) {
 func TestPhoneNameEscapesStripped(t *testing.T) {
 	e := setup(t)
 	e.phone("Evil\x1b[2JPhone")
-	o := richOpts(e, " \x1b[B \r\r")
+	o := richOpts(e, "\r\r")
 	var out bytes.Buffer
 	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
 		t.Fatalf("Run: %v\n%s", err, out.String())
@@ -1398,7 +1375,7 @@ func TestPhoneNameEscapesStripped(t *testing.T) {
 func TestRichBackgroundOffPanel(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	s := richRun(t, e, 120, " \x1b[B \r\x1b[C\r", nil) // switch to Off
+	s := richRun(t, e, 120, "\r\x1b[C\r", nil) // switch to Off
 	if !strings.Contains(s, "Background checks are off: other tools won't update your phone.") {
 		t.Errorf("no off line:\n%s", s)
 	}
@@ -1423,7 +1400,7 @@ func TestRichShowAgainSkipsToScan(t *testing.T) {
 func TestLinkPrintsNoPlainKeyRich(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	o := richOpts(e, " \x1b[B \r\r")
+	o := richOpts(e, "\r\r")
 	var out bytes.Buffer
 	if err := Run(context.Background(), strings.NewReader(""), &out, o); err != nil {
 		t.Fatal(err)
@@ -1500,7 +1477,7 @@ func TestQRIntactAtNarrowWidth(t *testing.T) {
 	count := func(w int) (n int, s string) {
 		e := setup(t)
 		e.phone("Pixel 8")
-		s = richRun(t, e, w, " \x1b[B \r\r", nil)
+		s = richRun(t, e, w, "\r\r", nil)
 		for _, l := range strings.Split(s, "\n") {
 			if tl := strings.Trim(l, " │"); len([]rune(tl)) >= 40 && strings.Trim(tl, "█▀▄ …") == "" {
 				if strings.Contains(l, "…") {
@@ -1548,7 +1525,7 @@ func TestUnlinkDeleteSurvivesCtrlC(t *testing.T) {
 func TestBackgroundOffRowHasNoTick(t *testing.T) {
 	e := setup(t)
 	e.phone("Pixel 8")
-	s := richRun(t, e, 100, " \x1b[B \r\x1b[C\r\r", nil)
+	s := richRun(t, e, 100, "\r\x1b[C\r\r", nil)
 	seen := false
 	for _, l := range strings.Split(s, "\n") {
 		if strings.Contains(l, "Background") && strings.Contains(l, "off") {
