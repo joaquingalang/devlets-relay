@@ -3,6 +3,8 @@ package mailbox_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"testing"
 	"time"
@@ -126,5 +128,48 @@ func TestOnlyTheRelay404IsGone(t *testing.T) {
 	var se *mailbox.StatusError
 	if errors.Is(err, mailbox.ErrGone) || !errors.As(err, &se) || se.Status != 404 {
 		t.Fatalf("want StatusError 404, got %v", err)
+	}
+}
+
+func TestRefusesAnInsecureBase(t *testing.T) {
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	for _, base := range []string{"http://example.com", "http://10.0.0.1:8787", "ftp://example.com", "api.getdevlets.com", "", "https://"} {
+		c := &mailbox.Client{Base: base, Version: "1.2.3", HTTP: srv.Client()}
+		if _, _, err := c.Create(context.Background(), "h"); !errors.Is(err, mailbox.ErrInsecureBase) {
+			t.Errorf("%q: err = %v, want ErrInsecureBase", base, err)
+		}
+	}
+	if hit {
+		t.Fatal("a request was sent")
+	}
+	// Loopback over http stays allowed (tests, wrangler dev); these fail to connect, not on the check.
+	for _, base := range []string{"http://127.0.0.1:1", "http://localhost:1", "http://[::1]:1"} {
+		c := &mailbox.Client{Base: base, Version: "1.2.3"}
+		if _, _, err := c.Create(context.Background(), "h"); errors.Is(err, mailbox.ErrInsecureBase) {
+			t.Errorf("%q: refused as insecure", base)
+		}
+	}
+}
+
+func TestDoesNotFollowRedirects(t *testing.T) {
+	followed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed = true
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	}))
+	defer srv.Close()
+	c := &mailbox.Client{Base: srv.URL, Version: "1.2.3"}
+	_, err := c.Hello(context.Background(), "box", "token")
+	var se *mailbox.StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusFound {
+		t.Fatalf("err = %v, want StatusError 302", err)
+	}
+	if followed {
+		t.Fatal("the redirect was followed")
 	}
 }

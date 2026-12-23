@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -48,14 +50,42 @@ type Client struct {
 	Version string       // CLI version, for the User-Agent
 }
 
+// ErrInsecureBase means Base isn't https (plain http is allowed only for loopback, as tests and a local
+// `wrangler dev` use). Nothing is sent, so a typo or a planted DEVLETS_API can't put a token on the wire in clear.
+var ErrInsecureBase = errors.New("mailbox: the relay address must start with https://")
+
+// SecureBase reports whether base is https, or http to a loopback host.
+func SecureBase(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{}
+	// The relay never redirects; following one could carry the bearer token somewhere else.
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func (c *Client) do(ctx context.Context, method, path, token string, body any) (*http.Response, []byte, error) {
+	if !SecureBase(c.Base) {
+		return nil, nil, ErrInsecureBase
+	}
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)

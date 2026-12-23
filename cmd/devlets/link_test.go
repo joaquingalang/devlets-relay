@@ -98,3 +98,19 @@ func TestKeysFor(t *testing.T) {
 		t.Error("nil input must give no keys")
 	}
 }
+
+func TestLinkRefusesAnInsecureAPI(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	t.Setenv("DEVLETS_CONFIG_DIR", dir)
+	t.Setenv("DEVLETS_API", "http://example.com")
+	var out, errb bytes.Buffer
+	if code := runWith([]string{"link", "--yes"}, strings.NewReader(""), &out, &errb); code != 1 {
+		t.Fatalf("exit %d, stdout %q", code, out.String())
+	}
+	if !strings.Contains(errb.String(), "DEVLETS_API must start with https://") {
+		t.Fatalf("stderr %q", errb.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("config dir created")
+	}
+}

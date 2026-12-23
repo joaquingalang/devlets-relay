@@ -419,6 +419,10 @@ func questionPickers(t *ui.Term, opts Options, canClaude, canCodex, hasClaude, h
 }
 
 func fresh(ctx context.Context, r *bufio.Reader, out io.Writer, opts Options) error {
+	// Before anything else: a new box's base is saved and holds the write token's traffic for good.
+	if !mailbox.SecureBase(opts.api()) {
+		return errors.New("DEVLETS_API must start with https:// (plain http only for localhost). Nothing was changed.")
+	}
 	detect := opts.Detect
 	if detect == nil {
 		detect = defaultDetect
